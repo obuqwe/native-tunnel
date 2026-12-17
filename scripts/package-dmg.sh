@@ -93,14 +93,14 @@ let centerY: CGFloat = 190
 let leftX: CGFloat = 155
 let rightX: CGFloat = 405
 
-func drawSoftPlate(center: NSPoint, radius: CGFloat, tint: NSColor) {
+func drawSoftPlate(center: NSPoint, width: CGFloat, height: CGFloat, yOffset: CGFloat, tint: NSColor) {
     let rect = NSRect(
-        x: center.x - radius,
-        y: center.y - radius,
-        width: radius * 2,
-        height: radius * 2
+        x: center.x - width / 2,
+        y: center.y - height / 2 + yOffset,
+        width: width,
+        height: height
     )
-    let path = NSBezierPath(roundedRect: rect, xRadius: 28, yRadius: 28)
+    let path = NSBezierPath(roundedRect: rect, xRadius: 30, yRadius: 30)
     tint.withAlphaComponent(0.06).setFill()
     path.fill()
     tint.withAlphaComponent(0.15).setStroke()
@@ -110,19 +110,23 @@ func drawSoftPlate(center: NSPoint, radius: CGFloat, tint: NSColor) {
 
 drawSoftPlate(
     center: NSPoint(x: leftX, y: centerY),
-    radius: 74,
+    width: 168,
+    height: 184,
+    yOffset: -14,
     tint: NSColor(calibratedRed: 0.16, green: 0.42, blue: 0.92, alpha: 1.0)
 )
 drawSoftPlate(
     center: NSPoint(x: rightX, y: centerY),
-    radius: 74,
+    width: 168,
+    height: 184,
+    yOffset: -14,
     tint: NSColor(calibratedRed: 0.25, green: 0.56, blue: 0.96, alpha: 1.0)
 )
 
 // Clean drag-and-drop arrow from left (Native.app) to right (Applications)
 let arrowY = centerY
-let startX: CGFloat = 248
-let endX: CGFloat = 312
+let startX: CGFloat = 254
+let endX: CGFloat = 306
 
 let shaft = NSBezierPath()
 shaft.move(to: NSPoint(x: startX, y: arrowY))
