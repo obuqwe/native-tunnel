@@ -201,6 +201,14 @@ Without installing the daemon, **System Proxy** mode runs the local core without
 
 ## Installing a GitHub Release build
 
+### Option 1: Homebrew (recommended — no Gatekeeper prompt)
+
+```bash
+brew install --cask obuqwe/tap/native
+```
+
+### Option 2: Direct `.dmg` download
+
 1. Download the `.dmg` for your Mac from [Releases](https://github.com/obuqwe/native-tunnel/releases):
    - Apple Silicon (M1–M4): `Native-macos-arm64.dmg`
    - Intel Mac: `Native-macos-x86_64.dmg`

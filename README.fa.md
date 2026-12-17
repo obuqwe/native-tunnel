@@ -201,6 +201,14 @@ TARGET_ARCH=x86_64 SING_BOX_BIN=build/sing-box-x86_64 ./scripts/bundle.sh
 
 ## نصب نسخه GitHub Releases
 
+### روش ۱: از طریق Homebrew (پیشنهادی — بدون هشدار Gatekeeper)
+
+```bash
+brew install --cask obuqwe/tap/native
+```
+
+### روش ۲: دانلود مستقیم `.dmg`
+
 1. فایل `.dmg` مناسب مک خود را از بخش [Releases](https://github.com/obuqwe/native-tunnel/releases) دانلود کنید:
    - Apple Silicon (M1–M4): `Native-macos-arm64.dmg`
    - Intel Mac: `Native-macos-x86_64.dmg`
