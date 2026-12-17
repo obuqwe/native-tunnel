@@ -182,9 +182,10 @@ if [[ -n "$MOUNT_POINT" && -d "$MOUNT_POINT" ]]; then
     fi
     /usr/bin/SetFile -a V "$MOUNT_POINT/.background" 2>/dev/null || true
 
+    MOUNT_BASENAME="$(basename "$MOUNT_POINT")"
     # Configure Finder window bounds, icon positions, and background picture.
     # Best-effort: if Finder isn't available in a headless environment, continue cleanly.
-    /usr/bin/osascript - "$VOLUME_NAME" "$APP_NAME" <<'APPLESCRIPT' 2>/dev/null || true
+    /usr/bin/osascript - "$MOUNT_BASENAME" "$APP_NAME" <<'APPLESCRIPT' || true
 on run argv
     set volName to item 1 of argv
     set appName to item 2 of argv
