@@ -3,10 +3,14 @@ name: CI & Release
 on:
   push:
     branches:
-      - "**"
+      - main
     tags:
       - "v*"
   pull_request:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/v') }}
 
 permissions:
   contents: read
@@ -18,7 +22,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        arch: [arm64, x86_64]
+        arch: ${{ startsWith(github.ref, 'refs/tags/v') && fromJSON('["arm64", "x86_64"]') || fromJSON('["arm64"]') }}
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
