@@ -76,6 +76,7 @@ NSGraphicsContext.saveGraphicsState()
 NSGraphicsContext.current = ctx
 ctx.shouldAntialias = true
 ctx.imageInterpolation = .high
+ctx.cgContext.scaleBy(x: scale, y: scale)
 
 let bounds = NSRect(x: 0, y: 0, width: logicalW, height: logicalH)
 
@@ -86,8 +87,9 @@ let bgGradient = NSGradient(
 )
 bgGradient?.draw(in: bounds, angle: 90)
 
-// Soft radial glow behind the app icon (left) and Applications folder (right)
-let centerY: CGFloat = 185 // flipped: Finder y=175 from top == 360-175=185 from bottom
+// Finder anchors the background image at top-left (0, 0) of the content area.
+// Icons are placed at (155, 170) and (405, 170) from top -> y = 360 - 170 = 190 from bottom.
+let centerY: CGFloat = 190
 let leftX: CGFloat = 155
 let rightX: CGFloat = 405
 
@@ -101,7 +103,7 @@ func drawSoftPlate(center: NSPoint, radius: CGFloat, tint: NSColor) {
     let path = NSBezierPath(roundedRect: rect, xRadius: 28, yRadius: 28)
     tint.withAlphaComponent(0.06).setFill()
     path.fill()
-    tint.withAlphaComponent(0.14).setStroke()
+    tint.withAlphaComponent(0.15).setStroke()
     path.lineWidth = 1.25
     path.stroke()
 }
@@ -117,8 +119,8 @@ drawSoftPlate(
     tint: NSColor(calibratedRed: 0.25, green: 0.56, blue: 0.96, alpha: 1.0)
 )
 
-// Clean curved/straight drag-and-drop arrow from left (Native.app) to right (Applications)
-let arrowY = centerY + 6
+// Clean drag-and-drop arrow from left (Native.app) to right (Applications)
+let arrowY = centerY
 let startX: CGFloat = 248
 let endX: CGFloat = 312
 
@@ -195,8 +197,8 @@ on run argv
             set icon size of viewOptions to 104
             set text size of viewOptions to 13
             set background picture of viewOptions to file ".background:background.png"
-            set position of item appName of container window to {155, 175}
-            set position of item "Applications" of container window to {405, 175}
+            set position of item appName of container window to {155, 170}
+            set position of item "Applications" of container window to {405, 170}
             update without registering applications
             delay 2
             close
