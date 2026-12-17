@@ -1,0 +1,396 @@
+{
+  "log": {
+    "level": "info",
+    "timestamp": true
+  },
+  "dns": {
+    "servers": [
+      {
+        "type": "local",
+        "tag": "dns-local"
+      },
+      {
+        "type": "udp",
+        "tag": "dns-udp",
+        "server": "1.1.1.1",
+        "server_port": 53
+      },
+      {
+        "type": "https",
+        "tag": "dns-https",
+        "server": "1.1.1.1",
+        "server_port": 443,
+        "path": "/dns-query",
+        "tls": {
+          "enabled": true,
+          "server_name": "cloudflare-dns.com",
+          "alpn": [
+            "h2"
+          ]
+        }
+      },
+      {
+        "type": "fakeip",
+        "tag": "dns-fakeip",
+        "inet4_range": "198.18.0.0/15",
+        "inet6_range": "2001:2::/48"
+      }
+    ],
+    "rules": [
+      {
+        "query_type": [
+          "A",
+          "AAAA"
+        ],
+        "action": "route",
+        "server": "dns-fakeip"
+      },
+      {
+        "domain_suffix": [
+          ".lan"
+        ],
+        "action": "route",
+        "server": "dns-local"
+      },
+      {
+        "action": "route",
+        "server": "dns-https"
+      }
+    ],
+    "final": "dns-https"
+  },
+  "endpoints": [
+    {
+      "type": "wireguard",
+      "tag": "wg-awg",
+      "system": false,
+      "mtu": 1280,
+      "address": [
+        "10.66.66.2/32",
+        "fd42:42:42::2/128"
+      ],
+      "private_key": "usPnwgHGqzDYkuwUcDe4nXqj6ZyxL3g0uNwwcsSjqcs=",
+      "peers": [
+        {
+          "address": "192.0.2.1",
+          "port": 51820,
+          "public_key": "xlTvw9l0d9JrgoGuqTNIcl4MCnEa/MSeC52DrCHxw3A=",
+          "pre_shared_key": "hHv0e7RbIHsa1BgrTXOXC4JqCGzCDPTwMQDQzG/x10s=",
+          "allowed_ips": [
+            "0.0.0.0/0",
+            "::/0"
+          ],
+          "persistent_keepalive_interval": "25-35"
+        }
+      ],
+      "jc": 4,
+      "jmin": 40,
+      "jmax": 70,
+      "s1": 12,
+      "s2": 12,
+      "s3": 12,
+      "s4": 12,
+      "h1": "100-200",
+      "h2": 201,
+      "h3": 202,
+      "h4": "203-204",
+      "i1": "<b 0x0844818000010003><r 12>",
+      "i2": "<c><t><r 10>",
+      "i3": "",
+      "i4": "",
+      "i5": ""
+    }
+  ],
+  "inbounds": [
+    {
+      "type": "tun",
+      "tag": "tun-in",
+      "address": [
+        "172.19.0.1/30",
+        "fdfe:dcba:9876::1/126"
+      ],
+      "auto_route": true,
+      "strict_route": true,
+      "stack": "system"
+    },
+    {
+      "type": "mixed",
+      "tag": "mixed-in",
+      "listen": "127.0.0.1",
+      "listen_port": 2080
+    }
+  ],
+  "outbounds": [
+    {
+      "type": "vless",
+      "tag": "vless-reality-xhttp",
+      "server": "198.51.100.10",
+      "server_port": 443,
+      "uuid": "b831381d-6324-4d53-ad4f-8cda48b30811",
+      "flow": "",
+      "tls": {
+        "enabled": true,
+        "server_name": "www.example.com",
+        "utls": {
+          "enabled": true,
+          "fingerprint": "chrome"
+        },
+        "reality": {
+          "enabled": true,
+          "public_key": "jNXHt1yRo0vDuchQlIP6Z0ZvjT3KtzVI-T4E7RoLJS0",
+          "short_id": "0123456789abcdef"
+        }
+      },
+      "transport": {
+        "type": "xhttp",
+        "host": "www.example.com",
+        "path": "/xhttp",
+        "mode": "auto",
+        "x_padding_bytes": "100-1000",
+        "headers": {
+          "User-Agent": "Mozilla/5.0"
+        }
+      }
+    },
+    {
+      "type": "vmess",
+      "tag": "vmess-ws",
+      "server": "198.51.100.11",
+      "server_port": 443,
+      "uuid": "b831381d-6324-4d53-ad4f-8cda48b30812",
+      "security": "auto",
+      "alter_id": 0,
+      "tls": {
+        "enabled": true,
+        "server_name": "vmess.example.com"
+      },
+      "transport": {
+        "type": "ws",
+        "path": "/vmess",
+        "headers": {
+          "Host": "vmess.example.com"
+        },
+        "max_early_data": 2048,
+        "early_data_header_name": "Sec-WebSocket-Protocol"
+      }
+    },
+    {
+      "type": "trojan",
+      "tag": "trojan",
+      "server": "198.51.100.12",
+      "server_port": 443,
+      "password": "trojan-password",
+      "tls": {
+        "enabled": true,
+        "server_name": "trojan.example.com"
+      }
+    },
+    {
+      "type": "shadowsocks",
+      "tag": "shadowsocks",
+      "server": "198.51.100.13",
+      "server_port": 8388,
+      "method": "2022-blake3-aes-128-gcm",
+      "password": "8JCsPssfgS8tiRwiMlhARg=="
+    },
+    {
+      "type": "shadowtls",
+      "tag": "shadowtls",
+      "server": "198.51.100.14",
+      "server_port": 443,
+      "version": 3,
+      "password": "shadowtls-password",
+      "tls": {
+        "enabled": true,
+        "server_name": "shadowtls.example.com",
+        "utls": {
+          "enabled": true,
+          "fingerprint": "chrome"
+        }
+      }
+    },
+    {
+      "type": "hysteria2",
+      "tag": "hysteria2",
+      "server": "198.51.100.15",
+      "server_port": 8443,
+      "password": "hysteria2-password",
+      "up_mbps": 100,
+      "down_mbps": 100,
+      "obfs": {
+        "type": "salamander",
+        "password": "obfs-password"
+      },
+      "tls": {
+        "enabled": true,
+        "server_name": "hysteria2.example.com",
+        "alpn": [
+          "h3"
+        ]
+      }
+    },
+    {
+      "type": "tuic",
+      "tag": "tuic",
+      "server": "198.51.100.16",
+      "server_port": 8443,
+      "uuid": "b831381d-6324-4d53-ad4f-8cda48b30813",
+      "password": "tuic-password",
+      "congestion_control": "bbr",
+      "udp_relay_mode": "native",
+      "tls": {
+        "enabled": true,
+        "server_name": "tuic.example.com",
+        "alpn": [
+          "h3"
+        ]
+      }
+    },
+    {
+      "type": "anytls",
+      "tag": "anytls",
+      "server": "198.51.100.17",
+      "server_port": 443,
+      "password": "anytls-password",
+      "tls": {
+        "enabled": true,
+        "server_name": "anytls.example.com"
+      }
+    },
+    {
+      "type": "masque",
+      "tag": "masque",
+      "server": "198.51.100.18",
+      "server_port": 443,
+      "profile": "standard",
+      "vhttp": "h3",
+      "uri": "https://masque.example.com/.well-known/masque/ip/*/*/",
+      "ip": "172.16.0.2/32",
+      "mtu": 1280,
+      "tls": {
+        "enabled": true,
+        "server_name": "masque.example.com",
+        "insecure": true
+      }
+    },
+    {
+      "type": "ssh",
+      "tag": "ssh",
+      "server": "198.51.100.19",
+      "server_port": 22,
+      "user": "demo",
+      "password": "demo-password"
+    },
+    {
+      "type": "socks",
+      "tag": "socks",
+      "server": "198.51.100.20",
+      "server_port": 1080,
+      "version": "5",
+      "username": "demo",
+      "password": "demo-password"
+    },
+    {
+      "type": "http",
+      "tag": "http",
+      "server": "198.51.100.21",
+      "server_port": 8080,
+      "username": "demo",
+      "password": "demo-password"
+    },
+    {
+      "type": "urltest",
+      "tag": "urltest-auto",
+      "outbounds": [
+        "vless-reality-xhttp",
+        "vmess-ws",
+        "trojan",
+        "shadowsocks",
+        "shadowtls",
+        "hysteria2",
+        "tuic",
+        "anytls",
+        "masque",
+        "ssh",
+        "socks",
+        "http"
+      ],
+      "url": "https://www.gstatic.com/generate_204",
+      "interval": "3m",
+      "tolerance": 50
+    },
+    {
+      "type": "selector",
+      "tag": "selector",
+      "outbounds": [
+        "urltest-auto",
+        "direct"
+      ],
+      "default": "urltest-auto"
+    },
+    {
+      "type": "direct",
+      "tag": "direct"
+    }
+  ],
+  "route": {
+    "auto_detect_interface": true,
+    "default_domain_resolver": {
+      "server": "dns-local",
+      "strategy": "prefer_ipv4"
+    },
+    "rules": [
+      {
+        "action": "sniff"
+      },
+      {
+        "protocol": "dns",
+        "action": "hijack-dns"
+      },
+      {
+        "ip_is_private": true,
+        "outbound": "direct"
+      }
+    ],
+    "final": "selector"
+  },
+  "services": [
+    {
+      "type": "oom-killer",
+      "tag": "oom-killer",
+      "memory_limit": "150MB",
+      "safety_margin": "16MB",
+      "min_interval": "250ms",
+      "max_interval": "5s"
+    }
+  ],
+  "experimental": {
+    "clash_api": {
+      "external_controller": "127.0.0.1:9090",
+      "secret": "nativevpn-reference-secret",
+      "default_mode": "Rule"
+    },
+    "cache_file": {
+      "enabled": true,
+      "path": "/tmp/nativevpn-sing-box-check-cache.db",
+      "cache_id": "reference-config",
+      "store_fakeip": true
+    }
+  },
+  "lx": {
+    "wg": {
+      "idle": {
+        "suspend": "30s",
+        "suspend_reachable": "5m",
+        "teardown": "10m",
+        "lazy_build": true,
+        "build_max": 4,
+        "build_overflow": "wait"
+      },
+      "buffers": {
+        "read_datagram_count": 8,
+        "send_by_mtu": true
+      }
+    }
+  }
+}

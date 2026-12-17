@@ -1,0 +1,22 @@
+import Foundation
+import VPNCore
+
+let t = TestRunner.shared
+
+print("Running VPNCoreTestRunner...")
+
+t.test("CoreModels.stripDynamicCounters") {
+    let stripped = ServerNode.stripDynamicCounters(from: "🇩🇪 DE-1 [Load: 48%] 120ms")
+    try t.expectEqual(stripped, "🇩🇪 DE-1")
+}
+
+print("\n[Subscription & HWID Tests]")
+runSubscriptionTests(t)
+
+print("\n[Compiler, Sanitizer & Sing-box Check Tests]")
+runCompilerAndSanitizerTests(t)
+
+print("\n[Kill Switch & IPC Compatibility Tests]")
+runKillSwitchProtocolTests(t)
+
+t.finish()

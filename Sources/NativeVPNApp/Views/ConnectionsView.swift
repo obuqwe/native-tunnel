@@ -1,0 +1,1016 @@
+import AppKit
+import SwiftUI
+import VPNCore
+
+@MainActor
+struct ConnectionsView: View {
+    @EnvironmentObject private var viewModel: AppViewModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var selectedConnectionID: String?
+    @State private var filterText = ""
+    @State private var logsExpanded = true
+    @State private var copiedLogsRecently = false
+
+    private var language: AppLanguage {
+        viewModel.language
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            header
+            ViewStatusBanner()
+
+            if viewModel.isConnected {
+                HStack(spacing: UISpacing.sm) {
+                    TextField(
+                        L10n.t("connections.filter_placeholder", language),
+                        text: $filterText
+                    )
+                        .textFieldStyle(.roundedBorder)
+                    if !filterText.isEmpty {
+                        Text("\(filteredConnections.count) / \(viewModel.connections.count)")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                        Button(L10n.t("connections.reset", language)) {
+                            filterText = ""
+                        }
+                        .controlSize(.small)
+                    }
+                }
+                .padding(.horizontal, UISpacing.lg)
+                .padding(.bottom, UISpacing.sm)
+
+                if viewModel.isConnectionsPaused {
+                    HStack(spacing: UISpacing.sm) {
+                        Image(systemName: "pause.circle.fill")
+                            .foregroundStyle(.orange)
+                        Text(L10n.t("connections.paused_banner", language))
+                            .font(.caption.weight(.medium))
+                        Spacer()
+                        Button(L10n.t("connections.resume", language)) {
+                            viewModel.isConnectionsPaused = false
+                        }
+                        .controlSize(.small)
+                    }
+                    .padding(.horizontal, UISpacing.lg)
+                    .padding(.vertical, 6)
+                    .background(Color.orange.opacity(0.12))
+                }
+
+                if filteredConnections.isEmpty && !filterText.isEmpty {
+                    VStack(spacing: UISpacing.sm) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.system(size: 24))
+                            .foregroundStyle(.secondary)
+                        Text(L10n.t("connections.filter_empty", language))
+                            .font(.callout.weight(.medium))
+                        Button(L10n.t("connections.reset", language)) {
+                            filterText = ""
+                        }
+                        .controlSize(.small)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    ConnectionsTableView(
+                        connections: filteredConnections,
+                        selection: $selectedConnectionID,
+                        language: language,
+                        outboundNames: viewModel.outboundDisplayNames(),
+                        onAddProcessRule: { connection in
+                            viewModel.addAppRuleForConnection(connection)
+                        },
+                        onAddDomainRule: { connection in
+                            viewModel.addHostRuleForConnection(connection)
+                        }
+                    )
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            } else {
+                VStack(spacing: UISpacing.md) {
+                    Image(systemName: "network.slash")
+                        .font(.system(size: 30))
+                        .foregroundStyle(.secondary)
+                    Text(L10n.t("connections.empty_title", language))
+                        .font(.headline)
+                    Text(L10n.t("connections.empty_description", language))
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: 420)
+                    Button(L10n.t("statusbar.connect", language)) {
+                        Task { await viewModel.connect() }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(viewModel.isBusy)
+                    .padding(.top, UISpacing.xs)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .padding(UISpacing.xl)
+            }
+
+            Divider()
+            logPanel
+        }
+        .onAppear {
+            viewModel.setConnectionsTabActive(true)
+        }
+        .onDisappear {
+            viewModel.isConnectionsPaused = false
+            viewModel.setConnectionsTabActive(false)
+        }
+    }
+
+    private var filteredConnections: [ClashConnection] {
+        let query = filterText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !query.isEmpty else { return viewModel.connections }
+        return viewModel.connections.filter { conn in
+            let fields: [String?] = [
+                conn.metadata.process,
+                conn.metadata.processPath,
+                conn.metadata.host,
+                conn.metadata.destinationIP,
+                conn.rule,
+                conn.rulePayload,
+                conn.chains.joined(separator: " "),
+            ]
+            return fields.contains { value in
+                value?.lowercased().contains(query) == true
+            }
+        }
+    }
+
+    private var header: some View {
+        HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(L10n.t("tab.connections", language))
+                    .font(.title2.weight(.semibold))
+                Text(
+                    L10n.format(
+                        "connections.active_stats",
+                        language,
+                        String(viewModel.connections.count),
+                        UIFormat.bytes(viewModel.uploadTotal),
+                        UIFormat.bytes(viewModel.downloadTotal)
+                    )
+                )
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.secondary)
+            }
+
+            Spacer()
+
+            if viewModel.isConnectionsPaused {
+                Button {
+                    viewModel.isConnectionsPaused = false
+                } label: {
+                    Label(
+                        L10n.t("connections.resume", language),
+                        systemImage: "play.fill"
+                    )
+                }
+                .buttonStyle(HoverActionButtonStyle(prominent: true, tint: .orange))
+                .disabled(!viewModel.isConnected)
+            } else {
+                Button {
+                    viewModel.isConnectionsPaused = true
+                } label: {
+                    Label(
+                        L10n.t("connections.pause", language),
+                        systemImage: "pause.fill"
+                    )
+                }
+                .buttonStyle(HoverActionButtonStyle())
+                .disabled(!viewModel.isConnected)
+            }
+
+            Button(L10n.t("connections.process_rule", language)) {
+                guard let selectedConnection else { return }
+                viewModel.addAppRuleForConnection(selectedConnection)
+            }
+            .buttonStyle(HoverActionButtonStyle())
+            .disabled(!hasProcessMetadata)
+
+            Button(L10n.t("connections.domain_rule", language)) {
+                guard let selectedConnection else { return }
+                viewModel.addHostRuleForConnection(selectedConnection)
+            }
+            .buttonStyle(HoverActionButtonStyle())
+            .disabled(selectedConnection?.metadata.host?.isEmpty != false)
+
+            Divider()
+                .frame(height: 18)
+                .padding(.horizontal, UISpacing.xs)
+
+            Button(
+                L10n.t("connections.close_all", language),
+                role: .destructive
+            ) {
+                Task { await viewModel.closeAllConnections() }
+            }
+            .buttonStyle(HoverActionButtonStyle())
+            .disabled(!viewModel.isConnected)
+        }
+        .padding(.horizontal, UISpacing.lg)
+        .padding(.top, UISpacing.md)
+        .padding(.bottom, UISpacing.sm)
+    }
+
+    private var logPanel: some View {
+        VStack(alignment: .leading, spacing: UISpacing.xs) {
+            HStack(spacing: UISpacing.sm) {
+                Button {
+                    if reduceMotion {
+                        logsExpanded.toggle()
+                    } else {
+                        withAnimation(UIMotion.fast) {
+                            logsExpanded.toggle()
+                        }
+                    }
+                } label: {
+                    HStack(spacing: UISpacing.xs) {
+                        Image(systemName: logsExpanded ? "chevron.down" : "chevron.right")
+                            .font(.caption2.weight(.semibold))
+                            .flipsForRightToLeftLayoutDirection(true)
+                        Text(
+                            L10n.format(
+                                "connections.logs_title",
+                                language,
+                                String(viewModel.recentLogs.count)
+                            )
+                        )
+                        .font(.caption.monospacedDigit().weight(.semibold))
+                    }
+                    .foregroundStyle(.secondary)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                Spacer()
+
+                if logsExpanded {
+                    Button(
+                        L10n.t(
+                            copiedLogsRecently ? "common.copied" : "common.copy",
+                            language
+                        )
+                    ) {
+                        copyLogs()
+                    }
+                    .controlSize(.small)
+                    .disabled(viewModel.recentLogs.isEmpty)
+                }
+            }
+
+            if logsExpanded {
+                NativeLogTextView(
+                    lines: viewModel.recentLogs,
+                    emptyText: L10n.t("connections.logs_empty", language)
+                )
+                    .background(Color(nsColor: .textBackgroundColor))
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6)
+                            .stroke(Color.secondary.opacity(0.18), lineWidth: 1)
+                    )
+            }
+        }
+        .frame(height: logsExpanded ? 165 : nil)
+        .padding(.horizontal, UISpacing.lg)
+        .padding(.vertical, UISpacing.sm)
+    }
+
+    private var selectedConnection: ClashConnection? {
+        guard let selectedConnectionID else { return nil }
+        return viewModel.connections.first(where: { $0.id == selectedConnectionID })
+    }
+
+    private var hasProcessMetadata: Bool {
+        guard let metadata = selectedConnection?.metadata else { return false }
+        let process = metadata.process?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let path = metadata.processPath?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return !process.isEmpty || !path.isEmpty
+    }
+
+    private func copyLogs() {
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        let cleaned = viewModel.recentLogs
+            .map(Self.stripANSI)
+            .joined(separator: "\n")
+        pasteboard.setString(cleaned, forType: .string)
+        copiedLogsRecently = true
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(1.6))
+            copiedLogsRecently = false
+        }
+    }
+
+    nonisolated static func stripANSI(_ line: String) -> String {
+        guard line.contains("\u{1B}") else { return line }
+        var result = ""
+        result.reserveCapacity(line.count)
+        var i = line.startIndex
+        while i < line.endIndex {
+            if line[i] == "\u{1B}" {
+                var j = line.index(after: i)
+                if j < line.endIndex, line[j] == "[" {
+                    j = line.index(after: j)
+                    while j < line.endIndex {
+                        let ch = line[j]
+                        j = line.index(after: j)
+                        if (ch >= "@" && ch <= "~") {
+                            break
+                        }
+                    }
+                    i = j
+                    continue
+                }
+            }
+            result.append(line[i])
+            i = line.index(after: i)
+        }
+        return result
+    }
+}
+
+/// Lightweight AppKit NSTextView for kernel logs — avoids SwiftUI re-layout jank on 500 lines.
+@MainActor
+private struct NativeLogTextView: NSViewRepresentable {
+    let lines: [String]
+    let emptyText: String
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator()
+    }
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let scrollView = NSScrollView()
+        scrollView.hasVerticalScroller = true
+        scrollView.hasHorizontalScroller = false
+        scrollView.autohidesScrollers = true
+        scrollView.borderType = .noBorder
+
+        let textView = NSTextView()
+        textView.isEditable = false
+        textView.isSelectable = true
+        textView.isRichText = false
+        textView.usesFindBar = true
+        textView.font = NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
+        textView.textColor = .labelColor
+        textView.backgroundColor = .textBackgroundColor
+        textView.textContainerInset = NSSize(width: 6, height: 6)
+        textView.autoresizingMask = [.width]
+        textView.textContainer?.widthTracksTextView = true
+
+        scrollView.documentView = textView
+        context.coordinator.textView = textView
+        context.coordinator.update(
+            lines: lines,
+            emptyText: emptyText,
+            scrollView: scrollView
+        )
+        return scrollView
+    }
+
+    func updateNSView(_ nsView: NSScrollView, context: Context) {
+        context.coordinator.update(
+            lines: lines,
+            emptyText: emptyText,
+            scrollView: nsView
+        )
+    }
+
+    @MainActor
+    final class Coordinator {
+        weak var textView: NSTextView?
+        private var lastFingerprint: (Int, String, String, String)?
+
+        func update(
+            lines: [String],
+            emptyText: String,
+            scrollView: NSScrollView
+        ) {
+            guard let textView else { return }
+            let fingerprint = (
+                lines.count,
+                lines.first ?? "",
+                lines.last ?? "",
+                emptyText
+            )
+            if let last = lastFingerprint, last == fingerprint {
+                return
+            }
+            lastFingerprint = fingerprint
+
+            let clipBounds = scrollView.contentView.bounds
+            let docHeight = textView.bounds.height
+            let wasNearBottom = docHeight <= clipBounds.height + 24
+                || (clipBounds.maxY >= docHeight - 30)
+
+            if lines.isEmpty {
+                textView.textColor = .secondaryLabelColor
+                textView.string = emptyText
+            } else {
+                textView.textColor = .labelColor
+                textView.string = lines
+                    .map(ConnectionsView.stripANSI)
+                    .joined(separator: "\n")
+                if wasNearBottom {
+                    textView.scrollToEndOfDocument(nil)
+                }
+            }
+        }
+    }
+}
+
+@MainActor
+private struct ConnectionsTableView: NSViewRepresentable {
+    let connections: [ClashConnection]
+    @Binding var selection: String?
+    let language: AppLanguage
+    let outboundNames: [String: String]
+    let onAddProcessRule: (ClashConnection) -> Void
+    let onAddDomainRule: (ClashConnection) -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(self)
+    }
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let scrollView = NSScrollView()
+        scrollView.hasVerticalScroller = true
+        scrollView.hasHorizontalScroller = true
+        scrollView.autohidesScrollers = true
+        scrollView.borderType = .noBorder
+        scrollView.drawsBackground = true
+
+        let tableView = NSTableView()
+        tableView.usesAlternatingRowBackgroundColors = true
+        tableView.allowsColumnReordering = false
+        tableView.allowsColumnResizing = true
+        tableView.allowsMultipleSelection = false
+        tableView.allowsEmptySelection = true
+        tableView.rowHeight = 24
+        tableView.intercellSpacing = NSSize(width: 6, height: 2)
+        tableView.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
+        tableView.headerView = NSTableHeaderView()
+        tableView.dataSource = context.coordinator
+        tableView.delegate = context.coordinator
+
+        let contextMenu = NSMenu()
+        contextMenu.delegate = context.coordinator
+        tableView.menu = contextMenu
+
+        for column in makeColumns(language: language) {
+            tableView.addTableColumn(column)
+        }
+
+        scrollView.documentView = tableView
+        context.coordinator.tableView = tableView
+        tableView.reloadData()
+        return scrollView
+    }
+
+    func updateNSView(_ nsView: NSScrollView, context: Context) {
+        guard let tableView = nsView.documentView as? NSTableView else { return }
+        context.coordinator.parent = self
+        let languageChanged = context.coordinator.language != language
+        if languageChanged {
+            context.coordinator.language = language
+            let titles = Dictionary(
+                uniqueKeysWithValues: Self.columnDefinitions(language: language)
+                    .map { ($0.identifier, $0.title) }
+            )
+            for column in tableView.tableColumns {
+                if let title = titles[column.identifier] {
+                    column.title = title
+                }
+            }
+        }
+
+        let namesChanged = context.coordinator.outboundNames != outboundNames
+        if namesChanged {
+            context.coordinator.outboundNames = outboundNames
+        }
+        let previous = context.coordinator.connections
+        guard languageChanged
+                || namesChanged
+                || previous != connections
+                || tableView.numberOfRows != connections.count else {
+            return
+        }
+
+        let previousIDs = previous.map(\.id)
+        let newIDs = connections.map(\.id)
+        context.coordinator.connections = connections
+
+        if previousIDs == newIDs && tableView.numberOfRows == connections.count {
+            // Same rows in the exact same order: update only changed visible cells in-place
+            // without triggering a full `reloadData()` flicker.
+            let visibleRange = tableView.rows(in: tableView.visibleRect)
+            if visibleRange.length > 0 {
+                let start = max(0, visibleRange.location)
+                let end = min(connections.count, visibleRange.location + visibleRange.length)
+                for row in start..<end
+                where languageChanged || namesChanged || previous[row] != connections[row] {
+                    if let rowView = tableView.rowView(atRow: row, makeIfNecessary: false) {
+                        for colIdx in 0..<tableView.tableColumns.count {
+                            if let cell = rowView.view(atColumn: colIdx) as? NSTableCellView {
+                                let colID = tableView.tableColumns[colIdx].identifier
+                                let value = Coordinator.displayText(
+                                    for: connections[row],
+                                    column: colID,
+                                    language: language,
+                                    outboundNames: outboundNames
+                                )
+                                if cell.textField?.stringValue != value {
+                                    cell.textField?.stringValue = value
+                                    cell.textField?.toolTip = Coordinator.tooltipText(
+                                        for: connections[row],
+                                        column: colID,
+                                        outboundNames: outboundNames,
+                                        fallback: value
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            return
+        }
+
+        // Preserve scroll position and selection across structural row insertions/removals.
+        let savedOrigin = nsView.contentView.bounds.origin
+        context.coordinator.isSyncingSelection = true
+        tableView.reloadData()
+
+        if let selection,
+           let row = connections.firstIndex(where: { $0.id == selection }) {
+            tableView.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+        } else {
+            tableView.deselectAll(nil)
+        }
+        nsView.contentView.scroll(to: savedOrigin)
+        nsView.reflectScrolledClipView(nsView.contentView)
+        context.coordinator.isSyncingSelection = false
+    }
+
+    private static func columnDefinitions(
+        language: AppLanguage
+    ) -> [(identifier: NSUserInterfaceItemIdentifier, title: String, width: CGFloat, minWidth: CGFloat)] {
+        [
+            (
+                ColumnID.process,
+                L10n.t("connections.column.process", language),
+                160,
+                90
+            ),
+            (
+                ColumnID.host,
+                L10n.t("connections.column.host", language),
+                230,
+                120
+            ),
+            (
+                ColumnID.rule,
+                L10n.t("connections.column.rule", language),
+                180,
+                90
+            ),
+            (
+                ColumnID.outbound,
+                L10n.t("connections.column.outbound", language),
+                150,
+                80
+            ),
+            (
+                ColumnID.traffic,
+                L10n.t("connections.column.traffic", language),
+                130,
+                110
+            ),
+        ]
+    }
+
+    private func makeColumns(language: AppLanguage) -> [NSTableColumn] {
+        Self.columnDefinitions(language: language).map {
+            identifier, title, width, minWidth in
+            let column = NSTableColumn(identifier: identifier)
+            column.title = title
+            column.width = width
+            column.minWidth = minWidth
+            column.resizingMask = [.autoresizingMask, .userResizingMask]
+            if identifier == ColumnID.traffic {
+                column.headerCell.alignment = .right
+            }
+            return column
+        }
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSMenuDelegate {
+        var parent: ConnectionsTableView
+        var connections: [ClashConnection]
+        var language: AppLanguage
+        var outboundNames: [String: String]
+        var isSyncingSelection = false
+        weak var tableView: NSTableView?
+        private var contextConnection: ClashConnection?
+
+        init(_ parent: ConnectionsTableView) {
+            self.parent = parent
+            self.connections = parent.connections
+            self.language = parent.language
+            self.outboundNames = parent.outboundNames
+        }
+
+        func menuNeedsUpdate(_ menu: NSMenu) {
+            menu.removeAllItems()
+            guard let tableView else { return }
+            let row = tableView.clickedRow >= 0 ? tableView.clickedRow : tableView.selectedRow
+            guard connections.indices.contains(row) else {
+                contextConnection = nil
+                return
+            }
+            let connection = connections[row]
+            contextConnection = connection
+
+            let hasProcess = !(connection.metadata.processPath?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+                || !(connection.metadata.process?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+            let hasHost = !(connection.metadata.host?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+            let copyableHost = Self.displayText(
+                for: connection,
+                column: ColumnID.host,
+                language: language,
+                outboundNames: outboundNames
+            )
+
+            let processItem = NSMenuItem(
+                title: L10n.t("connections.process_rule", language),
+                action: #selector(contextAddProcessRule(_:)),
+                keyEquivalent: ""
+            )
+            processItem.target = self
+            processItem.isEnabled = hasProcess
+            menu.addItem(processItem)
+
+            let domainItem = NSMenuItem(
+                title: L10n.t("connections.domain_rule", language),
+                action: #selector(contextAddDomainRule(_:)),
+                keyEquivalent: ""
+            )
+            domainItem.target = self
+            domainItem.isEnabled = hasHost
+            menu.addItem(domainItem)
+
+            menu.addItem(.separator())
+
+            if copyableHost != "—" {
+                let copyHostItem = NSMenuItem(
+                    title: L10n.t("connections.context.copy_host", language),
+                    action: #selector(contextCopyHost(_:)),
+                    keyEquivalent: ""
+                )
+                copyHostItem.target = self
+                menu.addItem(copyHostItem)
+            }
+
+            if let path = connection.metadata.processPath, !path.isEmpty {
+                let copyPathItem = NSMenuItem(
+                    title: L10n.t("connections.context.copy_process_path", language),
+                    action: #selector(contextCopyProcessPath(_:)),
+                    keyEquivalent: ""
+                )
+                copyPathItem.target = self
+                menu.addItem(copyPathItem)
+            }
+        }
+
+        @objc
+        private func contextAddProcessRule(_ sender: Any?) {
+            guard let connection = contextConnection else { return }
+            parent.onAddProcessRule(connection)
+        }
+
+        @objc
+        private func contextAddDomainRule(_ sender: Any?) {
+            guard let connection = contextConnection else { return }
+            parent.onAddDomainRule(connection)
+        }
+
+        @objc
+        private func contextCopyHost(_ sender: Any?) {
+            guard let connection = contextConnection else { return }
+            let host = Self.displayText(
+                for: connection,
+                column: ColumnID.host,
+                language: language,
+                outboundNames: outboundNames
+            )
+            guard host != "—" else { return }
+            let pasteboard = NSPasteboard.general
+            pasteboard.clearContents()
+            pasteboard.setString(host, forType: .string)
+        }
+
+        @objc
+        private func contextCopyProcessPath(_ sender: Any?) {
+            guard let path = contextConnection?.metadata.processPath, !path.isEmpty else {
+                return
+            }
+            let pasteboard = NSPasteboard.general
+            pasteboard.clearContents()
+            pasteboard.setString(path, forType: .string)
+        }
+
+        func numberOfRows(in tableView: NSTableView) -> Int {
+            connections.count
+        }
+
+        func tableView(
+            _ tableView: NSTableView,
+            viewFor tableColumn: NSTableColumn?,
+            row: Int
+        ) -> NSView? {
+            guard let tableColumn, connections.indices.contains(row) else {
+                return nil
+            }
+            let identifier = tableColumn.identifier
+            let cell: NSTableCellView
+            if let reused = tableView.makeView(
+                withIdentifier: identifier,
+                owner: self
+            ) as? NSTableCellView {
+                cell = reused
+            } else {
+                cell = makeCell(identifier: identifier)
+            }
+
+            let connection = connections[row]
+            let value = Self.displayText(
+                for: connection,
+                column: identifier,
+                language: language,
+                outboundNames: outboundNames
+            )
+            cell.textField?.stringValue = value
+            cell.textField?.toolTip = Self.tooltipText(
+                for: connection,
+                column: identifier,
+                outboundNames: outboundNames,
+                fallback: value
+            )
+            return cell
+        }
+
+        func tableViewSelectionDidChange(_ notification: Notification) {
+            guard !isSyncingSelection, let tableView else { return }
+            let row = tableView.selectedRow
+            let selectedID: String?
+            if row >= 0, connections.indices.contains(row) {
+                selectedID = connections[row].id
+            } else {
+                selectedID = nil
+            }
+            if parent.selection != selectedID {
+                parent.selection = selectedID
+            }
+        }
+
+        private func makeCell(
+            identifier: NSUserInterfaceItemIdentifier
+        ) -> NSTableCellView {
+            let cell = NSTableCellView()
+            cell.identifier = identifier
+
+            let textField = NSTextField(labelWithString: "")
+            textField.translatesAutoresizingMaskIntoConstraints = false
+            textField.lineBreakMode = .byTruncatingTail
+            textField.maximumNumberOfLines = 1
+            textField.font = identifier == ColumnID.traffic
+                ? NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .regular)
+                : NSFont.systemFont(ofSize: 12)
+            textField.alignment = identifier == ColumnID.traffic ? .right : .natural
+            textField.textColor = .labelColor
+
+            cell.addSubview(textField)
+            cell.textField = textField
+            NSLayoutConstraint.activate([
+                textField.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 4),
+                textField.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -4),
+                textField.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+            ])
+            return cell
+        }
+
+        static func tooltipText(
+            for connection: ClashConnection,
+            column: NSUserInterfaceItemIdentifier,
+            outboundNames: [String: String],
+            fallback: String
+        ) -> String {
+            if column == ColumnID.process,
+               let path = connection.metadata.processPath, !path.isEmpty {
+                return path
+            }
+            if column == ColumnID.rule {
+                let raw = rawRuleString(for: connection)
+                if !raw.isEmpty { return raw }
+            }
+            if column == ColumnID.outbound, !connection.chains.isEmpty {
+                return connection.chains.reversed()
+                    .map { outboundNames[$0] ?? $0 }
+                    .joined(separator: " → ")
+            }
+            return fallback
+        }
+
+        static func displayText(
+            for connection: ClashConnection,
+            column: NSUserInterfaceItemIdentifier,
+            language: AppLanguage,
+            outboundNames: [String: String]
+        ) -> String {
+            let metadata = connection.metadata
+
+            if column == ColumnID.process {
+                let rawName: String?
+                if let path = metadata.processPath, !path.isEmpty {
+                    rawName = URL(fileURLWithPath: path).lastPathComponent
+                } else {
+                    rawName = metadata.process?.trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+                if let rawName, !rawName.isEmpty {
+                    return stripTrailingUserTag(rawName)
+                }
+                return "—"
+            }
+
+            if column == ColumnID.host {
+                let host = metadata.host?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let ip = metadata.destinationIP?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let port = metadata.destinationPort?.trimmingCharacters(in: .whitespacesAndNewlines)
+                if let host, !host.isEmpty {
+                    if let port, !port.isEmpty {
+                        return "\(host):\(port)"
+                    }
+                    return host
+                }
+                if let ip, !ip.isEmpty {
+                    if let port, !port.isEmpty {
+                        return "\(ip):\(port)"
+                    }
+                    return ip
+                }
+                return "—"
+            }
+
+            if column == ColumnID.rule {
+                return humanRuleText(for: connection, language: language)
+            }
+
+            if column == ColumnID.outbound {
+                if let leaf = connection.chains.first, !leaf.isEmpty {
+                    return outboundNames[leaf] ?? leaf
+                }
+                if let specialProxy = metadata.specialProxy, !specialProxy.isEmpty {
+                    return outboundNames[specialProxy] ?? specialProxy
+                }
+                return "—"
+            }
+
+            return "↑ \(UIFormat.bytes(connection.upload)) / ↓ \(UIFormat.bytes(connection.download))"
+        }
+
+        private static func stripTrailingUserTag(_ name: String) -> String {
+            // sing-box appends " (username)" to processPath/process on macOS
+            if let open = name.range(of: " (", options: .backwards), name.hasSuffix(")") {
+                let prefix = String(name[..<open.lowerBound])
+                if !prefix.isEmpty { return prefix }
+            }
+            return name
+        }
+
+        private static func rawRuleString(for connection: ClashConnection) -> String {
+            let rule = connection.rule?.trimmingCharacters(in: .whitespacesAndNewlines)
+                ?? connection.metadata.specialRules?.trimmingCharacters(in: .whitespacesAndNewlines)
+                ?? ""
+            let payload = connection.rulePayload?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if !rule.isEmpty, !payload.isEmpty {
+                return "\(rule): \(payload)"
+            }
+            return rule
+        }
+
+        private static func humanRuleText(
+            for connection: ClashConnection,
+            language: AppLanguage
+        ) -> String {
+            var raw = rawRuleString(for: connection)
+            if raw.isEmpty || raw.lowercased() == "final" {
+                return L10n.t("connections.rule.default", language)
+            }
+
+            // Strip trailing sing-box action (" => route(...)" / " => reject")
+            if let arrow = raw.range(of: " => ") {
+                raw = String(raw[..<arrow.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            if raw.isEmpty || raw.lowercased() == "final" {
+                return L10n.t("connections.rule.default", language)
+            }
+
+            // Friendly formatting for sing-box matcher tokens
+            if raw.contains("ip_is_private=true") {
+                return L10n.t("connections.rule.lan", language)
+            }
+
+            if let range = raw.range(of: "rule_set=") {
+                let value = extractRuleValue(from: String(raw[range.upperBound...]))
+                let tags = value
+                    .trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+                    .split(whereSeparator: { $0 == " " || $0 == "," })
+                    .map(String.init)
+                if !tags.isEmpty {
+                    let labels = tags.map { tag in
+                        L10n.ruleSetDisplayName(tag: tag, fallback: tag, language: language)
+                    }
+                    return labels.joined(separator: ", ")
+                }
+            }
+
+            if let range = raw.range(of: "process_path_regex=") {
+                let value = extractRuleValue(from: String(raw[range.upperBound...]))
+                let cleaned = value
+                    .trimmingCharacters(in: CharacterSet(charactersIn: "[]^/"))
+                    .replacingOccurrences(of: "\\.", with: ".")
+                if let appRange = cleaned.range(of: ".app") {
+                    let beforeApp = String(cleaned[..<appRange.lowerBound])
+                    let appName = URL(fileURLWithPath: beforeApp).lastPathComponent
+                    if !appName.isEmpty {
+                        return L10n.format("connections.rule.app", language, appName)
+                    }
+                }
+                let base = URL(fileURLWithPath: cleaned).lastPathComponent
+                return L10n.format("connections.rule.app", language, base.isEmpty ? cleaned : base)
+            }
+
+            if let range = raw.range(of: "process_path=") {
+                let value = extractRuleValue(from: String(raw[range.upperBound...]))
+                let firstPath = value
+                    .trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+                    .split(separator: " ")
+                    .first
+                    .map(String.init) ?? value
+                let base = URL(fileURLWithPath: firstPath).lastPathComponent
+                return L10n.format("connections.rule.app", language, base.isEmpty ? firstPath : base)
+            }
+
+            if let range = raw.range(of: "process_name=") {
+                let value = extractRuleValue(from: String(raw[range.upperBound...]))
+                    .trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+                return L10n.format("connections.rule.process", language, value)
+            }
+
+            for prefix in ["domain_suffix=", "domain=", "domain_keyword=", "domain_regex="] {
+                if let range = raw.range(of: prefix) {
+                    let value = extractRuleValue(from: String(raw[range.upperBound...]))
+                        .trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+                    let formatted = value
+                        .replacingOccurrences(of: "xn--p1ai", with: "рф")
+                        .split(whereSeparator: { $0 == " " || $0 == "," })
+                        .map { prefix == "domain_suffix=" && !$0.hasPrefix(".") ? ".\($0)" : String($0) }
+                        .joined(separator: ", ")
+                    return L10n.format("connections.rule.domain", language, formatted)
+                }
+            }
+
+            if let range = raw.range(of: "ip_cidr=") {
+                let value = extractRuleValue(from: String(raw[range.upperBound...]))
+                    .trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+                return L10n.format("connections.rule.ip", language, value)
+            }
+
+            return raw
+        }
+
+        private static func extractRuleValue(from tail: String) -> String {
+            let trimmed = tail.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.hasPrefix("["), let close = trimmed.firstIndex(of: "]") {
+                return String(trimmed[...close])
+            }
+            if let space = trimmed.firstIndex(where: { $0.isWhitespace }) {
+                return String(trimmed[..<space])
+            }
+            return trimmed
+        }
+    }
+
+    private enum ColumnID {
+        static let process = NSUserInterfaceItemIdentifier("process")
+        static let host = NSUserInterfaceItemIdentifier("host")
+        static let rule = NSUserInterfaceItemIdentifier("rule")
+        static let outbound = NSUserInterfaceItemIdentifier("outbound")
+        static let traffic = NSUserInterfaceItemIdentifier("traffic")
+    }
+}
