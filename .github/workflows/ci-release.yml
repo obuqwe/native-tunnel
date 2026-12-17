@@ -34,7 +34,10 @@ jobs:
 
       - name: Run VPNCore tests and sing-box check
         if: matrix.arch == 'arm64'
-        run: swift run VPNCoreTestRunner
+        run: |
+          set -euo pipefail
+          cp "build/sing-box-${{ matrix.arch }}" build/sing-box
+          swift run VPNCoreTestRunner
 
       - name: Build and sign app bundle
         run: TARGET_ARCH=${{ matrix.arch }} SING_BOX_BIN=build/sing-box-${{ matrix.arch }} ./scripts/bundle.sh
