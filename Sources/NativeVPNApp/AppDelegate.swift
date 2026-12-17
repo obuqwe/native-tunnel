@@ -23,6 +23,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             viewModel: viewModel,
             onOpenMainWindow: { [weak windowController] in
                 windowController?.show()
+            },
+            onOpenUpdate: { [weak windowController, weak viewModel] in
+                windowController?.show()
+                windowController?.selectTab(.settings)
+                viewModel?.promptInstallUpdate()
             }
         )
 

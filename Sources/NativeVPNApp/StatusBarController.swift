@@ -6,6 +6,7 @@ import VPNCore
 final class StatusBarController: NSObject, NSMenuDelegate {
     private let viewModel: AppViewModel
     private let onOpenMainWindow: @MainActor () -> Void
+    private let onOpenUpdate: @MainActor () -> Void
 
     private var statusItem: NSStatusItem?
     private var menu: NSMenu?
@@ -14,10 +15,12 @@ final class StatusBarController: NSObject, NSMenuDelegate {
 
     init(
         viewModel: AppViewModel,
-        onOpenMainWindow: @escaping @MainActor () -> Void
+        onOpenMainWindow: @escaping @MainActor () -> Void,
+        onOpenUpdate: @escaping @MainActor () -> Void
     ) {
         self.viewModel = viewModel
         self.onOpenMainWindow = onOpenMainWindow
+        self.onOpenUpdate = onOpenUpdate
     }
 
     func install() {
@@ -94,6 +97,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         }
 
         if let update = viewModel.availableUpdate {
+            let openUpdate = onOpenUpdate
             let updateItem = actionItem(
                 title: L10n.format(
                     "statusbar.update_available",
@@ -101,7 +105,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
                     update.version
                 )
             ) {
-                vm.openAvailableUpdate()
+                openUpdate()
             }
             menu.addItem(updateItem)
         }

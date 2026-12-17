@@ -226,6 +226,96 @@ extension AppViewModel {
         NSWorkspace.shared.open(update.downloadURL ?? update.releaseURL)
     }
 
+    func openReleasePage() {
+        guard let update = availableUpdate else { return }
+        NSWorkspace.shared.open(update.releaseURL)
+    }
+
+    func promptInstallUpdate() {
+        guard let update = availableUpdate, !updateInstallState.isInProgress else { return }
+        if update.zipDownloadURL != nil {
+            showingUpdateInstallConfirmation = true
+        } else {
+            openAvailableUpdate()
+        }
+    }
+
+    func installAvailableUpdate() {
+        guard let update = availableUpdate, !updateInstallState.isInProgress else { return }
+        guard update.zipDownloadURL != nil else {
+            openAvailableUpdate()
+            return
+        }
+
+        let language = config.settings.effectiveLanguage
+        updateInstallState = .downloading(progress: 0, receivedBytes: 0, totalBytes: 0)
+        updateInstallTask?.cancel()
+        updateInstallTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await self.appUpdater.downloadAndInstall(update: update) { [weak self] state in
+                    Task { @MainActor [weak self] in
+                        self?.updateInstallState = state
+                    }
+                }
+            } catch let error as AppUpdaterError {
+                await MainActor.run {
+                    switch error {
+                    case .cancelled:
+                        self.updateInstallState = .idle
+                    default:
+                        self.updateInstallState = .failed(
+                            self.updateInstallErrorDescription(error, language: language)
+                        )
+                    }
+                }
+            } catch {
+                await MainActor.run {
+                    self.updateInstallState = .failed(
+                        L10n.format(
+                            "settings.updates.install_failed",
+                            language,
+                            error.localizedDescription
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    func cancelAvailableUpdate() {
+        appUpdater.cancel()
+        updateInstallTask?.cancel()
+        updateInstallTask = nil
+        updateInstallState = .idle
+    }
+
+    private func updateInstallErrorDescription(
+        _ error: AppUpdaterError,
+        language: AppLanguage
+    ) -> String {
+        switch error {
+        case .missingZipAsset:
+            return L10n.t("settings.updates.error.no_package", language)
+        case .notRunningFromAppBundle:
+            return L10n.t("settings.updates.error.not_bundled", language)
+        case .downloadFailed(let detail):
+            return L10n.format("settings.updates.install_failed", language, detail)
+        case .checksumMismatch:
+            return L10n.t("settings.updates.error.checksum", language)
+        case .extractionFailed(let detail):
+            return L10n.format("settings.updates.install_failed", language, detail)
+        case .invalidBundle(let detail):
+            return L10n.format("settings.updates.install_failed", language, detail)
+        case .signatureVerificationFailed:
+            return L10n.t("settings.updates.error.signature", language)
+        case .cancelled:
+            return ""
+        case .launchHelperFailed(let detail):
+            return L10n.format("settings.updates.install_failed", language, detail)
+        }
+    }
+
     private func updateCheckErrorDescription(
         _ error: Error,
         language: AppLanguage

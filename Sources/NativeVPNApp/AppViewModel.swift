@@ -71,12 +71,15 @@ final class AppViewModel: ObservableObject {
     @Published var isCheckingUpdates: Bool = false
     @Published var lastUpdateCheck: Date?
     @Published var updateStatusMessage: String?
+    @Published var updateInstallState: AppUpdateInstallState = .idle
+    @Published var showingUpdateInstallConfirmation: Bool = false
     @Published var isCommandKeyHeld: Bool = false
     @Published var relatedProcessesPrompt: RelatedProcessesPrompt?
     @Published var relatedProcessScanRuleIDs: Set<UUID> = []
 
     let ipcClient = IPCClient()
     let fetcher = SubscriptionFetcher.shared
+    let appUpdater = AppUpdater()
 
     var localRunner: LocalSystemProxyRunner?
     var clashClient: ClashAPIClient?
@@ -90,6 +93,7 @@ final class AppViewModel: ObservableObject {
     var logsPollTask: Task<Void, Never>?
     var autoUpdateTask: Task<Void, Never>?
     var backgroundUpdateCheckTask: Task<Void, Never>?
+    var updateInstallTask: Task<Void, Never>?
     var saveDebounceTask: Task<Void, Never>?
     var reloadDebounceTask: Task<Void, Never>?
     var undoExpiryTask: Task<Void, Never>?

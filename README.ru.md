@@ -201,18 +201,20 @@ TARGET_ARCH=x86_64 SING_BOX_BIN=build/sing-box-x86_64 ./scripts/bundle.sh
 
 ## Установка сборки из GitHub Releases
 
-Релизные сборки доступны для Apple Silicon (`Native-macos-arm64.zip`) и Intel (`Native-macos-x86_64.zip`); они подписаны ad-hoc (`codesign --sign -`), но не Developer ID и не нотаризованы. После проверки контрольной суммы снимите атрибут карантина, если Gatekeeper блокирует приложение:
+Релизные сборки доступны в виде образов `.dmg` для Apple Silicon (`Native-macos-arm64.dmg`) и Intel (`Native-macos-x86_64.dmg`), а также `.zip`-архивов для встроенного автообновления. Откройте `.dmg` и перетащите **Native.app** в папку **Программы (Applications)**. Дальнейшие обновления можно скачивать с проверкой SHA-256 и устанавливать прямо внутри приложения с автоматическим перезапуском.
+
+Сборки подписаны ad-hoc (`codesign --sign -`), без Developer ID и нотаризации. После проверки контрольной суммы снимите атрибут карантина, если Gatekeeper блокирует первый запуск:
 
 ```bash
-# Проверить скачанные архивы
-shasum -a 256 -c SHA256SUMS.txt
+# Проверить скачанный образ
+shasum -a 256 -c --ignore-missing SHA256SUMS.txt
 
 # Обход Gatekeeper для ad-hoc подписанного приложения
-xattr -cr Native.app
-open Native.app
+xattr -cr /Applications/Native.app
+open /Applications/Native.app
 ```
 
-Используйте `xattr -cr` только после того, как убедились, что `SHA256SUMS.txt` соответствует скачанному `Native-macos-arm64.zip` или `Native-macos-x86_64.zip` для вашего Mac.
+Используйте `xattr -cr` только после того, как убедились, что `SHA256SUMS.txt` соответствует скачанному `Native-macos-arm64.dmg` или `Native-macos-x86_64.dmg` для вашего Mac.
 
 ## Структура проекта
 

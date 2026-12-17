@@ -5,6 +5,9 @@ public struct AppUpdateInfo: Equatable, Sendable {
     public let tagName: String
     public let releaseURL: URL
     public let downloadURL: URL?
+    public let zipDownloadURL: URL?
+    public let zipAssetName: String?
+    public let checksumsURL: URL?
     public let notes: String?
 
     public init(
@@ -12,12 +15,18 @@ public struct AppUpdateInfo: Equatable, Sendable {
         tagName: String,
         releaseURL: URL,
         downloadURL: URL?,
+        zipDownloadURL: URL? = nil,
+        zipAssetName: String? = nil,
+        checksumsURL: URL? = nil,
         notes: String?
     ) {
         self.version = version
         self.tagName = tagName
         self.releaseURL = releaseURL
         self.downloadURL = downloadURL
+        self.zipDownloadURL = zipDownloadURL
+        self.zipAssetName = zipAssetName
+        self.checksumsURL = checksumsURL
         self.notes = notes
     }
 }
@@ -168,13 +177,28 @@ enum UpdateChecker {
             return nil
         }
 
-        let downloadURL = selectDownloadURL(from: release.assets ?? [])
+        let assets = release.assets ?? []
+        let dmgAsset = selectAsset(from: assets, suffix: ".dmg")
+        let zipAsset = selectAsset(from: assets, suffix: ".zip")
+        let checksumsAsset = assets.first {
+            $0.name.caseInsensitiveCompare("SHA256SUMS.txt") == .orderedSame
+        }
+
+        let downloadURL = (dmgAsset ?? zipAsset)
+            .flatMap { URL(string: $0.browserDownloadURL) }
+        let zipDownloadURL = zipAsset
+            .flatMap { URL(string: $0.browserDownloadURL) }
+        let checksumsURL = checksumsAsset
+            .flatMap { URL(string: $0.browserDownloadURL) }
 
         return AppUpdateInfo(
             version: normalizedVersion(tagName),
             tagName: tagName,
             releaseURL: releaseURL,
             downloadURL: downloadURL,
+            zipDownloadURL: zipDownloadURL,
+            zipAssetName: zipAsset?.name,
+            checksumsURL: checksumsURL,
             notes: release.body
         )
     }
@@ -189,10 +213,12 @@ enum UpdateChecker {
         #endif
     }
 
-    private static func selectDownloadURL(from assets: [GitHubRelease.Asset]) -> URL? {
+    private static func selectAsset(
+        from assets: [GitHubRelease.Asset],
+        suffix: String
+    ) -> GitHubRelease.Asset? {
         let packages = assets.filter { asset in
-            let lower = asset.name.lowercased()
-            return lower.hasSuffix(".dmg") || lower.hasSuffix(".zip")
+            asset.name.lowercased().hasSuffix(suffix)
         }
         guard !packages.isEmpty else { return nil }
 
@@ -201,16 +227,16 @@ enum UpdateChecker {
             let lower = asset.name.lowercased()
             return tokens.contains(where: { lower.contains($0) })
         }) {
-            return URL(string: exact.browserDownloadURL)
+            return exact
         }
 
         if let universal = packages.first(where: {
             $0.name.lowercased().contains("universal")
         }) {
-            return URL(string: universal.browserDownloadURL)
+            return universal
         }
 
-        return URL(string: packages[0].browserDownloadURL)
+        return packages[0]
     }
 
     private static func numericVersionParts(_ version: String) -> [Int] {

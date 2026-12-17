@@ -201,18 +201,20 @@ Without installing the daemon, **System Proxy** mode runs the local core without
 
 ## Installing a GitHub Release build
 
-Release assets are provided for Apple Silicon (`Native-macos-arm64.zip`) and Intel (`Native-macos-x86_64.zip`), and are ad-hoc signed (`codesign --sign -`), not Developer ID signed or notarized. After verifying the checksum, remove the quarantine attribute if Gatekeeper blocks the app:
+Release assets are provided as macOS disk images for Apple Silicon (`Native-macos-arm64.dmg`) and Intel (`Native-macos-x86_64.dmg`), along with `.zip` packages used by the built-in auto-updater. Open the `.dmg` and drag **Native.app** into **Applications**. Future updates can be downloaded, SHA-256 verified, and installed right from the app with automatic relaunch.
+
+Builds are ad-hoc signed (`codesign --sign -`), not Developer ID signed or notarized. After verifying the checksum, remove the quarantine attribute if Gatekeeper blocks the first launch:
 
 ```bash
-# Verify the downloaded archives
-shasum -a 256 -c SHA256SUMS.txt
+# Verify the downloaded disk image
+shasum -a 256 -c --ignore-missing SHA256SUMS.txt
 
 # Gatekeeper workaround for the ad-hoc signed app
-xattr -cr Native.app
-open Native.app
+xattr -cr /Applications/Native.app
+open /Applications/Native.app
 ```
 
-Only use `xattr -cr` after confirming that `SHA256SUMS.txt` matches the `Native-macos-arm64.zip` or `Native-macos-x86_64.zip` downloaded for your Mac.
+Only use `xattr -cr` after confirming that `SHA256SUMS.txt` matches the `Native-macos-arm64.dmg` or `Native-macos-x86_64.dmg` downloaded for your Mac.
 
 ## Project layout
 

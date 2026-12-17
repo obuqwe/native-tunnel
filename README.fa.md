@@ -201,18 +201,20 @@ TARGET_ARCH=x86_64 SING_BOX_BIN=build/sing-box-x86_64 ./scripts/bundle.sh
 
 ## نصب نسخه GitHub Releases
 
-بسته‌های انتشار برای Apple Silicon (`Native-macos-arm64.zip`) و Intel (`Native-macos-x86_64.zip`) در دسترس هستند و با امضای ad-hoc (`codesign --sign -`) امضا می‌شوند، نه Developer ID و نه notarization. پس از بررسی checksum، در صورت مسدود کردن برنامه توسط Gatekeeper، صفت quarantine را حذف کنید:
+بسته‌های انتشار به صورت فایل‌های `.dmg` برای Apple Silicon (`Native-macos-arm64.dmg`) و Intel (`Native-macos-x86_64.dmg`) و همچنین بسته‌های `.zip` برای به‌روزرسانی خودکار درون‌برنامه‌ای ارائه می‌شوند. فایل `.dmg` را باز کرده و **Native.app** را به پوشه **Applications** بکشید. به‌روزرسانی‌های بعدی مستقیماً از داخل برنامه با بررسی SHA-256 دانلود، نصب و به‌صورت خودکار راه‌اندازی مجدد می‌شوند.
+
+نسخه‌ها با امضای ad-hoc (`codesign --sign -`) امضا می‌شوند، نه Developer ID و نه notarization. پس از بررسی checksum، در صورت مسدود کردن اولین اجرا توسط Gatekeeper، صفت quarantine را حذف کنید:
 
 ```bash
-# بررسی آرشیوهای دانلودشده
-shasum -a 256 -c SHA256SUMS.txt
+# بررسی فایل dmg دانلودشده
+shasum -a 256 -c --ignore-missing SHA256SUMS.txt
 
 # دور زدن Gatekeeper برای اپلیکیشن با امضای ad-hoc
-xattr -cr Native.app
-open Native.app
+xattr -cr /Applications/Native.app
+open /Applications/Native.app
 ```
 
-دستور `xattr -cr` را فقط پس از اطمینان از تطابق `SHA256SUMS.txt` با فایل `Native-macos-arm64.zip` یا `Native-macos-x86_64.zip` مناسب مک خود اجرا کنید.
+دستور `xattr -cr` را فقط پس از اطمینان از تطابق `SHA256SUMS.txt` با فایل `Native-macos-arm64.dmg` یا `Native-macos-x86_64.dmg` مناسب مک خود اجرا کنید.
 
 ## ساختار پروژه
 

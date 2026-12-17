@@ -201,18 +201,20 @@ TARGET_ARCH=x86_64 SING_BOX_BIN=build/sing-box-x86_64 ./scripts/bundle.sh
 
 ## 安装 GitHub Release 构建
 
-发布产物同时提供 Apple Silicon（`Native-macos-arm64.zip`）与 Intel（`Native-macos-x86_64.zip`）版本，均使用 ad-hoc 签名（`codesign --sign -`），并非 Developer ID 签名或公证。校验哈希后，如果 Gatekeeper 阻止打开应用，可移除隔离属性：
+发布产物提供适用于 Apple Silicon（`Native-macos-arm64.dmg`）和 Intel（`Native-macos-x86_64.dmg`）的 macOS 磁盘映像，以及供内置自动更新器使用的 `.zip` 包。打开 `.dmg` 并将 **Native.app** 拖入 **Applications** 即可安装。后续更新可直接在应用内下载、校验 SHA-256 并自动安装重启。
+
+构建包使用 ad-hoc 签名（`codesign --sign -`），并非 Developer ID 签名或公证。校验哈希后，如果 Gatekeeper 阻止首次打开应用，可移除隔离属性：
 
 ```bash
-# 校验下载的压缩包
-shasum -a 256 -c SHA256SUMS.txt
+# 校验下载的磁盘映像
+shasum -a 256 -c --ignore-missing SHA256SUMS.txt
 
 # 针对 ad-hoc 签名应用的 Gatekeeper 绕过方式
-xattr -cr Native.app
-open Native.app
+xattr -cr /Applications/Native.app
+open /Applications/Native.app
 ```
 
-请仅在确认 `SHA256SUMS.txt` 与适用于本机的 `Native-macos-arm64.zip` 或 `Native-macos-x86_64.zip` 匹配后执行 `xattr -cr`。
+请仅在确认 `SHA256SUMS.txt` 与适用于本机的 `Native-macos-arm64.dmg` 或 `Native-macos-x86_64.dmg` 匹配后执行 `xattr -cr`。
 
 ## 项目结构
 

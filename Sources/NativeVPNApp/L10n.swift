@@ -1815,6 +1815,90 @@ enum L10n {
             zhHans: "下载 v%@",
             fa: "دانلود v%@"
         ),
+        "settings.updates.update_to": Translation(
+            en: "Update to v%@",
+            ru: "Обновить до v%@",
+            zhHans: "更新至 v%@",
+            fa: "به‌روزرسانی به v%@"
+        ),
+        "settings.updates.release_notes": Translation(
+            en: "GitHub",
+            ru: "GitHub",
+            zhHans: "GitHub",
+            fa: "GitHub"
+        ),
+        "settings.updates.confirm.title": Translation(
+            en: "Download and install Native v%@?",
+            ru: "Скачать и установить Native v%@?",
+            zhHans: "下载并安装 Native v%@？",
+            fa: "دانلود و نصب Native v%@؟"
+        ),
+        "settings.updates.confirm.message": Translation(
+            en: "Native will download the update, verify its checksum and signature, replace the app bundle, and relaunch automatically.",
+            ru: "Native скачает обновление, проверит контрольную сумму и подпись, обновит приложение и перезапустится автоматически.",
+            zhHans: "Native 将下载更新、校验哈希与签名、替换应用包并自动重新启动。",
+            fa: "‏Native به‌روزرسانی را دانلود می‌کند، کنترول‌جمع و امضا را بررسی کرده، بسته برنامه را جایگزین و به‌صورت خودکار دوباره اجرا می‌شود."
+        ),
+        "settings.updates.install_and_restart": Translation(
+            en: "Update & Restart",
+            ru: "Обновить и перезапустить",
+            zhHans: "更新并重启",
+            fa: "به‌روزرسانی و راه‌اندازی مجدد"
+        ),
+        "settings.updates.state.downloading": Translation(
+            en: "Downloading update…",
+            ru: "Скачивание обновления…",
+            zhHans: "正在下载更新…",
+            fa: "در حال دانلود به‌روزرسانی…"
+        ),
+        "settings.updates.state.verifying": Translation(
+            en: "Verifying checksum and signature…",
+            ru: "Проверка контрольной суммы и подписи…",
+            zhHans: "正在校验哈希与签名…",
+            fa: "در حال بررسی کنترول‌جمع و امضا…"
+        ),
+        "settings.updates.state.installing": Translation(
+            en: "Installing update…",
+            ru: "Установка обновления…",
+            zhHans: "正在安装更新…",
+            fa: "در حال نصب به‌روزرسانی…"
+        ),
+        "settings.updates.state.relaunching": Translation(
+            en: "Relaunching Native…",
+            ru: "Перезапуск Native…",
+            zhHans: "正在重新启动 Native…",
+            fa: "در حال راه‌اندازی مجدد Native…"
+        ),
+        "settings.updates.install_failed": Translation(
+            en: "Update failed: %@",
+            ru: "Не удалось установить обновление: %@",
+            zhHans: "更新失败：%@",
+            fa: "نصب به‌روزرسانی ناموفق بود: %@"
+        ),
+        "settings.updates.error.no_package": Translation(
+            en: "No compatible update package was found in this release.",
+            ru: "В релизе не найден совместимый пакет обновления.",
+            zhHans: "此发布版本中未找到兼容的更新包。",
+            fa: "بسته به‌روزرسانی سازگار در این نسخه یافت نشد."
+        ),
+        "settings.updates.error.not_bundled": Translation(
+            en: "In-app updates only work when running from Native.app.",
+            ru: "Автообновление работает только при запуске из Native.app.",
+            zhHans: "应用内更新仅在从 Native.app 运行时可用。",
+            fa: "به‌روزرسانی درون‌برنامه‌ای فقط هنگام اجرا از Native.app کار می‌کند."
+        ),
+        "settings.updates.error.checksum": Translation(
+            en: "Checksum verification failed. Update aborted for safety.",
+            ru: "Не совпала контрольная сумма SHA-256. Обновление отменено.",
+            zhHans: "SHA-256 校验失败，为安全起见已中止更新。",
+            fa: "تأیید کنترول‌جمع SHA-256 ناموفق بود. به‌روزرسانی برای امنیت لغو شد."
+        ),
+        "settings.updates.error.signature": Translation(
+            en: "App bundle signature verification failed. Update aborted.",
+            ru: "Не прошла проверка подписи приложения. Обновление отменено.",
+            zhHans: "应用包签名验证失败，已中止更新。",
+            fa: "تأیید امضای بسته برنامه ناموفق بود. به‌روزرسانی لغو شد."
+        ),
         "settings.updates.up_to_date": Translation(
             en: "You are using the latest version (v%@).",
             ru: "Установлена последняя версия (v%@).",

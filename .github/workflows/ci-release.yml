@@ -49,15 +49,20 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         run: |
           set -euo pipefail
-          cd dist
-          ditto -c -k --sequesterRsrc --keepParent Native.app "Native-macos-${{ matrix.arch }}.zip"
+          ./scripts/package-dmg.sh dist/Native.app "dist/Native-macos-${{ matrix.arch }}.dmg" "Native"
+          (
+            cd dist
+            ditto -c -k --sequesterRsrc --keepParent Native.app "Native-macos-${{ matrix.arch }}.zip"
+          )
 
       - name: Upload release artifacts
         if: startsWith(github.ref, 'refs/tags/v')
         uses: actions/upload-artifact@v4
         with:
           name: native-macos-${{ matrix.arch }}
-          path: dist/Native-macos-${{ matrix.arch }}.zip
+          path: |
+            dist/Native-macos-${{ matrix.arch }}.dmg
+            dist/Native-macos-${{ matrix.arch }}.zip
           if-no-files-found: error
           retention-days: 7
 
@@ -80,13 +85,19 @@ jobs:
         run: |
           set -euo pipefail
           cd release-assets
-          shasum -a 256 Native-macos-arm64.zip Native-macos-x86_64.zip > SHA256SUMS.txt
+          shasum -a 256 \
+            Native-macos-arm64.dmg \
+            Native-macos-x86_64.dmg \
+            Native-macos-arm64.zip \
+            Native-macos-x86_64.zip > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           files: |
+            release-assets/Native-macos-arm64.dmg
+            release-assets/Native-macos-x86_64.dmg
             release-assets/Native-macos-arm64.zip
             release-assets/Native-macos-x86_64.zip
             release-assets/SHA256SUMS.txt

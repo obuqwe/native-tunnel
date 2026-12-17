@@ -72,6 +72,22 @@ struct SettingsView: View {
         } message: {
             Text(L10n.t("settings.tunnel.uninstall_confirm.message", language))
         }
+        .confirmationDialog(
+            L10n.format(
+                "settings.updates.confirm.title",
+                language,
+                viewModel.availableUpdate?.version ?? ""
+            ),
+            isPresented: $viewModel.showingUpdateInstallConfirmation,
+            titleVisibility: .visible
+        ) {
+            Button(L10n.t("settings.updates.install_and_restart", language)) {
+                viewModel.installAvailableUpdate()
+            }
+            Button(L10n.t("common.cancel", language), role: .cancel) {}
+        } message: {
+            Text(L10n.t("settings.updates.confirm.message", language))
+        }
     }
 
     // MARK: - Language
@@ -155,43 +171,15 @@ struct SettingsView: View {
                 ) {
                     Task { await viewModel.checkForUpdates(manual: true) }
                 }
-                .disabled(viewModel.isCheckingUpdates)
+                .disabled(
+                    viewModel.isCheckingUpdates
+                        || viewModel.updateInstallState.isInProgress
+                )
             }
             .padding(.top, UISpacing.xs)
 
             if let update = viewModel.availableUpdate {
-                HStack(alignment: .center, spacing: 10) {
-                    Text(
-                        availableUpdateStatusText
-                            ?? L10n.format(
-                                "settings.updates.available_status",
-                                language,
-                                update.version
-                            )
-                    )
-                    .font(.callout.weight(.medium))
-
-                    Spacer(minLength: 8)
-
-                    Button(
-                        L10n.format(
-                            "settings.updates.download",
-                            language,
-                            update.version
-                        )
-                    ) {
-                        viewModel.openAvailableUpdate()
-                    }
-                    .buttonStyle(.borderedProminent)
-                }
-                .padding(10)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color.accentColor.opacity(0.12))
-                .clipShape(RoundedRectangle(cornerRadius: 6))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 6)
-                        .stroke(Color.accentColor.opacity(0.3), lineWidth: 1)
-                )
+                availableUpdateCard(update)
             }
 
             if let message = viewModel.updateStatusMessage,
@@ -203,6 +191,134 @@ struct SettingsView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
+    }
+
+    @ViewBuilder
+    private func availableUpdateCard(_ update: AppUpdateInfo) -> some View {
+        VStack(alignment: .leading, spacing: UISpacing.sm) {
+            HStack(alignment: .center, spacing: 10) {
+                Text(
+                    availableUpdateStatusText
+                        ?? L10n.format(
+                            "settings.updates.available_status",
+                            language,
+                            update.version
+                        )
+                )
+                .font(.callout.weight(.medium))
+
+                Spacer(minLength: 8)
+
+                if !viewModel.updateInstallState.isInProgress {
+                    Button(L10n.t("settings.updates.release_notes", language)) {
+                        viewModel.openReleasePage()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+
+                    if update.zipDownloadURL != nil {
+                        Button(
+                            L10n.format(
+                                "settings.updates.update_to",
+                                language,
+                                update.version
+                            )
+                        ) {
+                            viewModel.promptInstallUpdate()
+                        }
+                        .buttonStyle(.borderedProminent)
+                    } else {
+                        Button(
+                            L10n.format(
+                                "settings.updates.download",
+                                language,
+                                update.version
+                            )
+                        ) {
+                            viewModel.openAvailableUpdate()
+                        }
+                        .buttonStyle(.borderedProminent)
+                    }
+                }
+            }
+
+            switch viewModel.updateInstallState {
+            case .idle:
+                EmptyView()
+
+            case .downloading(let progress, let received, let total):
+                VStack(alignment: .leading, spacing: UISpacing.xs) {
+                    HStack(spacing: UISpacing.sm) {
+                        if total > 0 {
+                            ProgressView(value: progress, total: 1.0)
+                                .progressViewStyle(.linear)
+                        } else {
+                            ProgressView()
+                                .progressViewStyle(.linear)
+                        }
+                        Button(L10n.t("common.cancel", language)) {
+                            viewModel.cancelAvailableUpdate()
+                        }
+                        .controlSize(.small)
+                    }
+                    HStack {
+                        Text(L10n.t("settings.updates.state.downloading", language))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        if total > 0 {
+                            let percent = Int((progress * 100).rounded())
+                            Text(
+                                "\(UIFormat.megabytes(UInt64(max(received, 0)))) / \(UIFormat.megabytes(UInt64(total))) (\(percent)%)"
+                            )
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+
+            case .verifying:
+                HStack(spacing: UISpacing.sm) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text(L10n.t("settings.updates.state.verifying", language))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+            case .installing:
+                HStack(spacing: UISpacing.sm) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text(L10n.t("settings.updates.state.installing", language))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+            case .relaunching:
+                HStack(spacing: UISpacing.sm) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text(L10n.t("settings.updates.state.relaunching", language))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+            case .failed(let message):
+                Label(message, systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption)
+                    .foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.accentColor.opacity(0.12))
+        .clipShape(RoundedRectangle(cornerRadius: UISpacing.innerRadius))
+        .overlay(
+            RoundedRectangle(cornerRadius: UISpacing.innerRadius)
+                .stroke(Color.accentColor.opacity(0.3), lineWidth: 1)
+        )
     }
 
     // MARK: - HWID
