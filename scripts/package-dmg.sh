@@ -182,33 +182,41 @@ if [[ -n "$MOUNT_POINT" && -d "$MOUNT_POINT" ]]; then
     fi
     /usr/bin/SetFile -a V "$MOUNT_POINT/.background" 2>/dev/null || true
 
-    MOUNT_BASENAME="$(basename "$MOUNT_POINT")"
-    # Configure Finder window bounds, icon positions, and background picture.
-    # Best-effort: if Finder isn't available in a headless environment, continue cleanly.
-    /usr/bin/osascript - "$MOUNT_BASENAME" "$APP_NAME" <<'APPLESCRIPT' || true
+    # Configure Finder window bounds, icon positions, and background picture using
+    # the exact POSIX mount point (works even if another volume named "Native" is mounted).
+    /usr/bin/osascript - "$MOUNT_POINT" "$APP_NAME" <<'APPLESCRIPT' || true
 on run argv
-    set volName to item 1 of argv
+    set mountPath to item 1 of argv
     set appName to item 2 of argv
+    set mountAlias to (POSIX file mountPath) as alias
+    set bgAlias to (POSIX file (mountPath & "/.background/background.png")) as alias
+
     tell application "Finder"
-        tell disk volName
-            open
-            set current view of container window to icon view
-            set toolbar visible of container window to false
-            set statusbar visible of container window to false
-            set the bounds of container window to {240, 160, 800, 520}
-            set viewOptions to the icon view options of container window
-            set arrangement of viewOptions to not arranged
-            set icon size of viewOptions to 104
-            set text size of viewOptions to 13
-            set background picture of viewOptions to file ".background:background.png"
-            set position of item appName of container window to {155, 175}
-            set position of item "Applications" of container window to {405, 175}
-            close
-            open
-            update without registering applications
-            delay 1
-            close
-        end tell
+        open mountAlias
+        delay 0.5
+        set win to container window of mountAlias
+        set current view of win to icon view
+        set toolbar visible of win to false
+        set statusbar visible of win to false
+        set bounds of win to {240, 160, 800, 520}
+        set viewOptions to icon view options of win
+        set arrangement of viewOptions to not arranged
+        set icon size of viewOptions to 104
+        set text size of viewOptions to 13
+        set background picture of viewOptions to bgAlias
+        set position of item appName of win to {155, 175}
+        set position of item "Applications" of win to {405, 175}
+        try
+            set position of item ".background" of win to {155, 520}
+        end try
+        try
+            set position of item ".fseventsd" of win to {405, 520}
+        end try
+        close win
+        open mountAlias
+        update mountAlias without registering applications
+        delay 1.5
+        close container window of mountAlias
     end tell
 end run
 APPLESCRIPT
