@@ -201,20 +201,23 @@ TARGET_ARCH=x86_64 SING_BOX_BIN=build/sing-box-x86_64 ./scripts/bundle.sh
 
 ## نصب نسخه GitHub Releases
 
-بسته‌های انتشار به صورت فایل‌های `.dmg` برای Apple Silicon (`Native-macos-arm64.dmg`) و Intel (`Native-macos-x86_64.dmg`) و همچنین بسته‌های `.zip` برای به‌روزرسانی خودکار درون‌برنامه‌ای ارائه می‌شوند. فایل `.dmg` را باز کرده و **Native.app** را به پوشه **Applications** بکشید. به‌روزرسانی‌های بعدی مستقیماً از داخل برنامه با بررسی SHA-256 دانلود، نصب و به‌صورت خودکار راه‌اندازی مجدد می‌شوند.
-
-نسخه‌ها با امضای ad-hoc (`codesign --sign -`) امضا می‌شوند، نه Developer ID و نه notarization. پس از بررسی checksum، در صورت مسدود کردن اولین اجرا توسط Gatekeeper، صفت quarantine را حذف کنید:
+1. فایل `.dmg` مناسب مک خود را از بخش [Releases](https://github.com/obuqwe/native-tunnel/releases) دانلود کنید:
+   - Apple Silicon (M1–M4): `Native-macos-arm64.dmg`
+   - Intel Mac: `Native-macos-x86_64.dmg`
+2. فایل `.dmg` را باز کرده و **Native.app** را به پوشه **Applications** بکشید.
+3. **اولین اجرا (Gatekeeper):** نسخه‌های منتشرشده با امضای ad-hoc (`codesign --sign -`) امضا می‌شوند و دارای امضای Developer ID یا notarization نیستند؛ بنابراین macOS در اولین اجرا یک هشدار نمایش می‌دهد. از یکی از دو روش زیر اجازه اجرا بدهید:
+   - **از طریق تنظیمات سیستم (بدون ترمینال):** یک بار **Native.app** را باز کنید ← روی **Done / OK** کلیک کنید ← به **System Settings ← Privacy & Security** بروید ← به پایین صفحه اسکرول کنید ← کنار *Native* روی **Open Anyway** کلیک کنید.
+   - **از طریق ترمینال** (پس از بررسی checksum):
 
 ```bash
-# بررسی فایل dmg دانلودشده
+# اختیاری: بررسی فایل dmg دانلودشده
 shasum -a 256 -c --ignore-missing SHA256SUMS.txt
 
-# دور زدن Gatekeeper برای اپلیکیشن با امضای ad-hoc
-xattr -cr /Applications/Native.app
-open /Applications/Native.app
+# حذف صفت quarantine و اجرای Native
+xattr -cr /Applications/Native.app && open /Applications/Native.app
 ```
 
-دستور `xattr -cr` را فقط پس از اطمینان از تطابق `SHA256SUMS.txt` با فایل `Native-macos-arm64.dmg` یا `Native-macos-x86_64.dmg` مناسب مک خود اجرا کنید.
+> این مرحله فقط **یک بار** هنگام نصب اولیه لازم است. به‌روزرسانی‌های بعدی از طریق به‌روزرسانی خودکار درون‌برنامه‌ای (با فایل `.zip` و تأیید `SHA256SUMS.txt`) به‌صورت خودکار quarantine را پاک کرده و **Native.app** را دوباره اجرا می‌کنند.
 
 ## ساختار پروژه
 

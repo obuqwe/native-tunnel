@@ -201,20 +201,23 @@ Without installing the daemon, **System Proxy** mode runs the local core without
 
 ## Installing a GitHub Release build
 
-Release assets are provided as macOS disk images for Apple Silicon (`Native-macos-arm64.dmg`) and Intel (`Native-macos-x86_64.dmg`), along with `.zip` packages used by the built-in auto-updater. Open the `.dmg` and drag **Native.app** into **Applications**. Future updates can be downloaded, SHA-256 verified, and installed right from the app with automatic relaunch.
-
-Builds are ad-hoc signed (`codesign --sign -`), not Developer ID signed or notarized. After verifying the checksum, remove the quarantine attribute if Gatekeeper blocks the first launch:
+1. Download the `.dmg` for your Mac from [Releases](https://github.com/obuqwe/native-tunnel/releases):
+   - Apple Silicon (M1–M4): `Native-macos-arm64.dmg`
+   - Intel Mac: `Native-macos-x86_64.dmg`
+2. Open the `.dmg` and drag **Native.app** into **Applications**.
+3. **First launch (Gatekeeper):** release builds are ad-hoc signed (`codesign --sign -`), not Developer ID signed or notarized, so macOS will show a warning once on first launch. You can allow it in either of two ways:
+   - **Via System Settings (no terminal):** try opening **Native.app** once → click **Done / OK** → open **System Settings → Privacy & Security** → scroll to the bottom → click **Open Anyway** next to *Native*.
+   - **Via Terminal** (after verifying the checksum):
 
 ```bash
-# Verify the downloaded disk image
+# Optional: verify the downloaded disk image
 shasum -a 256 -c --ignore-missing SHA256SUMS.txt
 
-# Gatekeeper workaround for the ad-hoc signed app
-xattr -cr /Applications/Native.app
-open /Applications/Native.app
+# Remove quarantine and launch Native
+xattr -cr /Applications/Native.app && open /Applications/Native.app
 ```
 
-Only use `xattr -cr` after confirming that `SHA256SUMS.txt` matches the `Native-macos-arm64.dmg` or `Native-macos-x86_64.dmg` downloaded for your Mac.
+> This step is only needed once on initial install. Future updates downloaded via the built-in auto-updater (using the `.zip` asset + `SHA256SUMS.txt` verification) clear quarantine and relaunch **Native.app** automatically.
 
 ## Project layout
 

@@ -201,20 +201,23 @@ TARGET_ARCH=x86_64 SING_BOX_BIN=build/sing-box-x86_64 ./scripts/bundle.sh
 
 ## 安装 GitHub Release 构建
 
-发布产物提供适用于 Apple Silicon（`Native-macos-arm64.dmg`）和 Intel（`Native-macos-x86_64.dmg`）的 macOS 磁盘映像，以及供内置自动更新器使用的 `.zip` 包。打开 `.dmg` 并将 **Native.app** 拖入 **Applications** 即可安装。后续更新可直接在应用内下载、校验 SHA-256 并自动安装重启。
-
-构建包使用 ad-hoc 签名（`codesign --sign -`），并非 Developer ID 签名或公证。校验哈希后，如果 Gatekeeper 阻止首次打开应用，可移除隔离属性：
+1. 从 [Releases](https://github.com/obuqwe/native-tunnel/releases) 下载适用于您 Mac 的 `.dmg` 映像：
+   - Apple Silicon（M1–M4）：`Native-macos-arm64.dmg`
+   - Intel Mac：`Native-macos-x86_64.dmg`
+2. 打开 `.dmg`，将 **Native.app** 拖入 **Applications（应用程序）**。
+3. **首次启动（Gatekeeper）：** 发布包使用 ad-hoc 签名（`codesign --sign -`），并非 Developer ID 签名或 Apple 公证，因此首次打开时 macOS 会弹出安全提示。可通过以下任一方式允许运行：
+   - **通过系统设置（无需终端）：** 先尝试打开一次 **Native.app** → 点击**完成 / 好** → 打开**系统设置 → 隐私与安全性** → 向下滚动到底部 → 在 *Native* 旁点击**仍要打开**。
+   - **通过终端**（校验哈希后执行）：
 
 ```bash
-# 校验下载的磁盘映像
+# 可选：校验下载的磁盘映像
 shasum -a 256 -c --ignore-missing SHA256SUMS.txt
 
-# 针对 ad-hoc 签名应用的 Gatekeeper 绕过方式
-xattr -cr /Applications/Native.app
-open /Applications/Native.app
+# 移除隔离属性并启动 Native
+xattr -cr /Applications/Native.app && open /Applications/Native.app
 ```
 
-请仅在确认 `SHA256SUMS.txt` 与适用于本机的 `Native-macos-arm64.dmg` 或 `Native-macos-x86_64.dmg` 匹配后执行 `xattr -cr`。
+> 此步骤仅在首次安装时需要执行一次。之后通过应用内置自动更新器（使用 `.zip` 包并校验 `SHA256SUMS.txt`）安装的更新会自动清除隔离属性并重新启动 **Native.app**。
 
 ## 项目结构
 
