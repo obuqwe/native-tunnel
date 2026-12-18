@@ -1098,6 +1098,118 @@ extension AppViewModel {
         }
     }
 
+    enum RoscomVPNRoutingProfile {
+        case defaultRU
+        case whitelistRU
+    }
+
+    /// Applies a ready-made RoscomVPN routing profile (rules by github.com/hydraponique)
+    /// using native `.srs` Rule-Sets, preserving user custom domain/IP rules and supporting Undo.
+    func applyRoscomVPNProfile(_ profile: RoscomVPNRoutingProfile) {
+        let language = config.settings.effectiveLanguage
+        let previousHostRules = config.hostRules
+        let previousRuleSets = config.ruleSets
+        let previousRoutingMode = config.settings.routingMode
+        let previousDefaultDirect = config.settings.defaultUnmatchedDirect
+
+        let desiredSpecs: [(tag: String, target: RouteTarget)]
+        let profileTitle: String
+        switch profile {
+        case .defaultRU:
+            profileTitle = "DEFAULT"
+            desiredSpecs = [
+                ("roscomvpn-ads", .block),
+                ("roscomvpn-geoblock-ru", .globalProxy),
+                ("roscomvpn-youtube", .globalProxy),
+                ("geosite-telegram", .globalProxy),
+                ("roscomvpn-github", .globalProxy),
+                ("roscomvpn-push", .direct),
+                ("roscomvpn-torrent", .direct),
+                ("roscomvpn-ru", .direct),
+                ("roscomvpn-direct", .direct),
+            ]
+        case .whitelistRU:
+            profileTitle = "WHITELIST"
+            desiredSpecs = [
+                ("roscomvpn-whitelist", .direct),
+                ("roscomvpn-whitelist-ip", .direct),
+            ]
+        }
+
+        let managedTags: Set<String> = [
+            "roscomvpn-ads",
+            "roscomvpn-geoblock-ru",
+            "roscomvpn-youtube",
+            "geosite-telegram",
+            "roscomvpn-github",
+            "roscomvpn-push",
+            "roscomvpn-torrent",
+            "roscomvpn-ru",
+            "roscomvpn-direct",
+            "roscomvpn-whitelist",
+            "roscomvpn-whitelist-ip",
+            "geosite-ru",
+            "geoip-ru",
+        ]
+
+        let defaultsByTag = Dictionary(
+            uniqueKeysWithValues: NativeVPNConfig.defaultRuleSets().map { ($0.tag, $0) }
+        )
+
+        mutateConfig(reload: true) { config in
+            config.settings.routingMode = .rule
+            config.settings.defaultUnmatchedDirect = false
+
+            // Ensure all required RuleSetDefinition entries exist
+            for spec in desiredSpecs {
+                if !config.ruleSets.contains(where: { $0.tag == spec.tag }),
+                   let def = defaultsByTag[spec.tag] {
+                    config.ruleSets.append(def)
+                }
+            }
+
+            let desiredTagSet = Set(desiredSpecs.map(\.tag))
+            for idx in config.ruleSets.indices {
+                let tag = config.ruleSets[idx].tag
+                if desiredTagSet.contains(tag) {
+                    config.ruleSets[idx].enabled = true
+                } else if managedTags.contains(tag) {
+                    config.ruleSets[idx].enabled = false
+                }
+            }
+
+            // Keep user's custom rules; replace only previously managed RoscomVPN/RU ruleSet rules
+            config.hostRules.removeAll { rule in
+                rule.matchKind == .ruleSet
+                    && rule.values.count == 1
+                    && managedTags.contains(rule.values[0].trimmingCharacters(in: .whitespacesAndNewlines))
+            }
+
+            for spec in desiredSpecs {
+                let displayName = L10n.t("ruleset.\(spec.tag)", language)
+                config.hostRules.append(
+                    HostRule(
+                        enabled: true,
+                        name: displayName,
+                        matchKind: .ruleSet,
+                        values: [spec.tag],
+                        target: spec.target
+                    )
+                )
+            }
+        }
+
+        let message = L10n.format("status.roscomvpn_preset_applied", language, profileTitle)
+        registerUndo(message: message) { [weak self] in
+            self?.mutateConfig(reload: true) { config in
+                config.hostRules = previousHostRules
+                config.ruleSets = previousRuleSets
+                config.settings.routingMode = previousRoutingMode
+                config.settings.defaultUnmatchedDirect = previousDefaultDirect
+            }
+        }
+    }
+
     func targetSummary(_ target: RouteTarget) -> String {
         let language = config.settings.effectiveLanguage
         switch target {

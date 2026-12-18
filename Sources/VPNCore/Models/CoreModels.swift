@@ -947,6 +947,60 @@ public struct NativeVPNConfig: Codable, Equatable, Sendable {
                 remoteURL: "https://cdn.jsdelivr.net/gh/hydraponique/roscomvpn-geosite/release/sing-box/category-geoblock-ru.srs",
                 enabled: false
             ),
+            RuleSetDefinition(
+                tag: "roscomvpn-whitelist-ip",
+                displayName: "RoscomVPN: Whitelist IPs (RU)",
+                remoteURL: "https://cdn.jsdelivr.net/gh/hydraponique/roscomvpn-geoip/release/sing-box/whitelist.srs",
+                enabled: false
+            ),
+            RuleSetDefinition(
+                tag: "roscomvpn-whitelist",
+                displayName: "RoscomVPN: Whitelist domains (RU)",
+                remoteURL: "https://cdn.jsdelivr.net/gh/hydraponique/roscomvpn-geosite/release/sing-box/whitelist.srs",
+                enabled: false
+            ),
+            RuleSetDefinition(
+                tag: "roscomvpn-torrent",
+                displayName: "RoscomVPN: Torrent (Direct)",
+                remoteURL: "https://cdn.jsdelivr.net/gh/hydraponique/roscomvpn-geosite/release/sing-box/torrent.srs",
+                enabled: false
+            ),
+            RuleSetDefinition(
+                tag: "roscomvpn-push",
+                displayName: "RoscomVPN: Push notifications (Direct)",
+                remoteURL: "https://cdn.jsdelivr.net/gh/hydraponique/roscomvpn-geosite/release/sing-box/push.srs",
+                enabled: false
+            ),
+            RuleSetDefinition(
+                tag: "roscomvpn-ads",
+                displayName: "RoscomVPN: Ads & trackers (Block)",
+                remoteURL: "https://cdn.jsdelivr.net/gh/hydraponique/roscomvpn-geosite/release/sing-box/category-ads.srs",
+                enabled: false
+            ),
+            RuleSetDefinition(
+                tag: "roscomvpn-youtube",
+                displayName: "RoscomVPN: YouTube",
+                remoteURL: "https://cdn.jsdelivr.net/gh/hydraponique/roscomvpn-geosite/release/sing-box/youtube.srs",
+                enabled: false
+            ),
+            RuleSetDefinition(
+                tag: "roscomvpn-twitch",
+                displayName: "RoscomVPN: Twitch",
+                remoteURL: "https://cdn.jsdelivr.net/gh/hydraponique/roscomvpn-geosite/release/sing-box/twitch.srs",
+                enabled: false
+            ),
+            RuleSetDefinition(
+                tag: "roscomvpn-github",
+                displayName: "RoscomVPN: GitHub",
+                remoteURL: "https://cdn.jsdelivr.net/gh/hydraponique/roscomvpn-geosite/release/sing-box/github.srs",
+                enabled: false
+            ),
+            RuleSetDefinition(
+                tag: "roscomvpn-steam",
+                displayName: "RoscomVPN: Steam",
+                remoteURL: "https://cdn.jsdelivr.net/gh/hydraponique/roscomvpn-geosite/release/sing-box/steam.srs",
+                enabled: false
+            ),
         ]
     }
 }

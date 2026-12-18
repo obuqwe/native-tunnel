@@ -191,6 +191,15 @@ final class AppViewModel: ObservableObject {
             "roscomvpn-direct",
             "roscomvpn-ru",
             "roscomvpn-geoblock-ru",
+            "roscomvpn-whitelist-ip",
+            "roscomvpn-whitelist",
+            "roscomvpn-torrent",
+            "roscomvpn-push",
+            "roscomvpn-ads",
+            "roscomvpn-youtube",
+            "roscomvpn-twitch",
+            "roscomvpn-github",
+            "roscomvpn-steam",
         ]
         var existingTags = Set(config.ruleSets.map {
             $0.tag.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()

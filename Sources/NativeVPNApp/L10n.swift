@@ -731,6 +731,96 @@ enum L10n {
             zhHans: "RoscomVPN：俄罗斯受限服务（VPN）",
             fa: "RoscomVPN: سرویس‌های محدودشده در روسیه (VPN)"
         ),
+        "ruleset.roscomvpn-whitelist-ip": Translation(
+            en: "RoscomVPN: Whitelist IPs (RU)",
+            ru: "RoscomVPN: Белый список IP (РФ)",
+            zhHans: "RoscomVPN：俄罗斯白名单 IP",
+            fa: "RoscomVPN: آی‌پی‌های لیست سفید روسیه"
+        ),
+        "ruleset.roscomvpn-whitelist": Translation(
+            en: "RoscomVPN: Whitelist domains (RU)",
+            ru: "RoscomVPN: Белый список доменов (РФ)",
+            zhHans: "RoscomVPN：俄罗斯白名单域名",
+            fa: "RoscomVPN: دامنه‌های لیست سفید روسیه"
+        ),
+        "ruleset.roscomvpn-torrent": Translation(
+            en: "RoscomVPN: Torrent (Direct)",
+            ru: "RoscomVPN: Торренты (Direct)",
+            zhHans: "RoscomVPN：Torrent（直连）",
+            fa: "RoscomVPN: تورنت (مستقیم)"
+        ),
+        "ruleset.roscomvpn-push": Translation(
+            en: "RoscomVPN: Push notifications (Direct)",
+            ru: "RoscomVPN: Push-уведомления (Direct)",
+            zhHans: "RoscomVPN：推送通知（直连）",
+            fa: "RoscomVPN: اعلان‌های پوش (مستقیم)"
+        ),
+        "ruleset.roscomvpn-ads": Translation(
+            en: "RoscomVPN: Ads & trackers (Block)",
+            ru: "RoscomVPN: Реклама и трекеры (Block)",
+            zhHans: "RoscomVPN：广告与追踪器（阻止）",
+            fa: "RoscomVPN: تبلیغات و ردیاب‌ها (مسدود)"
+        ),
+        "ruleset.roscomvpn-youtube": Translation(
+            en: "RoscomVPN: YouTube",
+            ru: "RoscomVPN: YouTube",
+            zhHans: "RoscomVPN：YouTube",
+            fa: "RoscomVPN: یوتیوب"
+        ),
+        "ruleset.roscomvpn-twitch": Translation(
+            en: "RoscomVPN: Twitch",
+            ru: "RoscomVPN: Twitch",
+            zhHans: "RoscomVPN：Twitch",
+            fa: "RoscomVPN: توییچ"
+        ),
+        "ruleset.roscomvpn-github": Translation(
+            en: "RoscomVPN: GitHub",
+            ru: "RoscomVPN: GitHub",
+            zhHans: "RoscomVPN：GitHub",
+            fa: "RoscomVPN: گیت‌هاب"
+        ),
+        "ruleset.roscomvpn-steam": Translation(
+            en: "RoscomVPN: Steam",
+            ru: "RoscomVPN: Steam",
+            zhHans: "RoscomVPN：Steam",
+            fa: "RoscomVPN: استیم"
+        ),
+        "rules.presets_menu": Translation(
+            en: "Presets",
+            ru: "Пресеты",
+            zhHans: "预设",
+            fa: "پیش‌تنظیم‌ها"
+        ),
+        "rules.presets_menu_help": Translation(
+            en: "Apply ready-made routing profiles (RoscomVPN by hydraponique)",
+            ru: "Применить готовый профиль маршрутизации (RoscomVPN от hydraponique)",
+            zhHans: "应用预设路由配置（hydraponique 的 RoscomVPN）",
+            fa: "اعمال پروفایل‌های آماده مسیریابی (RoscomVPN از hydraponique)"
+        ),
+        "rules.preset.roscomvpn_section": Translation(
+            en: "RoscomVPN (github.com/hydraponique)",
+            ru: "RoscomVPN (github.com/hydraponique)",
+            zhHans: "RoscomVPN (github.com/hydraponique)",
+            fa: "RoscomVPN (github.com/hydraponique)"
+        ),
+        "rules.preset.roscomvpn_default": Translation(
+            en: "Standard (RU/BY Direct + VPN + AdBlock)",
+            ru: "Стандартный (РФ/РБ Direct + VPN + AdBlock)",
+            zhHans: "标准模式（俄/白直连 + VPN + 去广告）",
+            fa: "استاندارد (مستقیم RU/BY + VPN + مسدودسازی تبلیغات)"
+        ),
+        "rules.preset.roscomvpn_whitelist": Translation(
+            en: "Whitelist (only RU whitelist Direct, rest VPN)",
+            ru: "Белый список (Direct только РФ-белый список, остальное VPN)",
+            zhHans: "白名单模式（仅白名单直连，其余走 VPN）",
+            fa: "لیست سفید (فقط لیست سفید مستقیم، بقیه VPN)"
+        ),
+        "status.roscomvpn_preset_applied": Translation(
+            en: "Applied RoscomVPN routing profile (%@) — rules by hydraponique",
+            ru: "Применён профиль RoscomVPN (%@) — правила от hydraponique",
+            zhHans: "已应用 RoscomVPN 路由预设（%@）— 规则来自 hydraponique",
+            fa: "پروفایل RoscomVPN (%@) اعمال شد — قوانین از hydraponique"
+        ),
         "language.auto": Translation(
             en: "Auto",
             ru: "Авто",

@@ -90,6 +90,35 @@ struct RulesView: View {
                     .help(L10n.t("rules.compact_help", language))
                 }
 
+                Menu {
+                    Section(L10n.t("rules.preset.roscomvpn_section", language)) {
+                        Button {
+                            viewModel.applyRoscomVPNProfile(.defaultRU)
+                        } label: {
+                            Label(
+                                L10n.t("rules.preset.roscomvpn_default", language),
+                                systemImage: "sparkles"
+                            )
+                        }
+                        Button {
+                            viewModel.applyRoscomVPNProfile(.whitelistRU)
+                        } label: {
+                            Label(
+                                L10n.t("rules.preset.roscomvpn_whitelist", language),
+                                systemImage: "checkmark.shield"
+                            )
+                        }
+                    }
+                } label: {
+                    Label(
+                        L10n.t("rules.presets_menu", language),
+                        systemImage: "wand.and.stars"
+                    )
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .help(L10n.t("rules.presets_menu_help", language))
+
                 Button {
                     showingExternalImportSheet = true
                 } label: {
