@@ -713,6 +713,24 @@ enum L10n {
             zhHans: "Telegram",
             fa: "تلگرام"
         ),
+        "ruleset.roscomvpn-direct": Translation(
+            en: "RoscomVPN: Direct IPs (RU)",
+            ru: "RoscomVPN: Прямые IP (РФ)",
+            zhHans: "RoscomVPN：俄罗斯直连 IP",
+            fa: "RoscomVPN: آی‌پی‌های مستقیم روسیه"
+        ),
+        "ruleset.roscomvpn-ru": Translation(
+            en: "RoscomVPN: Russian domains",
+            ru: "RoscomVPN: Российские домены",
+            zhHans: "RoscomVPN：俄罗斯域名",
+            fa: "RoscomVPN: دامنه‌های روسیه"
+        ),
+        "ruleset.roscomvpn-geoblock-ru": Translation(
+            en: "RoscomVPN: Geoblocked in RU (VPN)",
+            ru: "RoscomVPN: Заблокированные в РФ (VPN)",
+            zhHans: "RoscomVPN：俄罗斯受限服务（VPN）",
+            fa: "RoscomVPN: سرویس‌های محدودشده در روسیه (VPN)"
+        ),
         "language.auto": Translation(
             en: "Auto",
             ru: "Авто",

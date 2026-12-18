@@ -929,6 +929,24 @@ public struct NativeVPNConfig: Codable, Equatable, Sendable {
                 remoteURL: "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-telegram.srs",
                 enabled: false
             ),
+            RuleSetDefinition(
+                tag: "roscomvpn-direct",
+                displayName: "RoscomVPN: Direct IPs (RU)",
+                remoteURL: "https://cdn.jsdelivr.net/gh/hydraponique/roscomvpn-geoip/release/sing-box/direct.srs",
+                enabled: false
+            ),
+            RuleSetDefinition(
+                tag: "roscomvpn-ru",
+                displayName: "RoscomVPN: Russian domains",
+                remoteURL: "https://cdn.jsdelivr.net/gh/hydraponique/roscomvpn-geosite/release/sing-box/category-ru.srs",
+                enabled: false
+            ),
+            RuleSetDefinition(
+                tag: "roscomvpn-geoblock-ru",
+                displayName: "RoscomVPN: Geoblocked in RU (VPN)",
+                remoteURL: "https://cdn.jsdelivr.net/gh/hydraponique/roscomvpn-geosite/release/sing-box/category-geoblock-ru.srs",
+                enabled: false
+            ),
         ]
     }
 }

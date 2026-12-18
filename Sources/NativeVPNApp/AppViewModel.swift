@@ -188,6 +188,9 @@ final class AppViewModel: ObservableObject {
             "geosite-telegram",
             "geosite-ai",
             "geosite-apple",
+            "roscomvpn-direct",
+            "roscomvpn-ru",
+            "roscomvpn-geoblock-ru",
         ]
         var existingTags = Set(config.ruleSets.map {
             $0.tag.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
