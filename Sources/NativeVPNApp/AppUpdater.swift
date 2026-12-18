@@ -428,7 +428,7 @@ final class AppUpdater: @unchecked Sendable {
         fi
 
         if [ -d "$TARGET" ]; then
-            /usr/bin/open "$TARGET"
+            /usr/bin/open "$TARGET" --args --relaunch
         fi
 
         rm -rf "$STAGING"

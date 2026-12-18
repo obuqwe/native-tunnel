@@ -304,17 +304,21 @@ final class MainWindowController: NSObject, NSWindowDelegate, NSToolbarDelegate 
         viewModel.setConnectionsTabActive(tab == .connections)
 
         let rootView = makeWindowRootView(for: tab, language: viewModel.language)
-        let hostingController = NSHostingController(rootView: rootView)
-        hostingController.sizingOptions = []
-        let existingSize = window?.contentView?.bounds.size
+        if let existingController = contentController,
+           window?.contentViewController === existingController {
+            existingController.rootView = rootView
+        } else {
+            let hostingController = NSHostingController(rootView: rootView)
+            hostingController.sizingOptions = []
+            let existingSize = window?.contentView?.bounds.size
 
-        contentController = hostingController
-        window?.contentViewController = hostingController
-        updateWindowTitle(language: viewModel.language)
-
-        if let existingSize, existingSize.width > 0, existingSize.height > 0 {
-            window?.setContentSize(existingSize)
+            contentController = hostingController
+            window?.contentViewController = hostingController
+            if let existingSize, existingSize.width > 0, existingSize.height > 0 {
+                window?.setContentSize(existingSize)
+            }
         }
+        updateWindowTitle(language: viewModel.language)
         DispatchQueue.main.async { [weak self] in
             self?.window?.makeFirstResponder(nil)
         }
@@ -328,6 +332,7 @@ final class MainWindowController: NSObject, NSWindowDelegate, NSToolbarDelegate 
             VStack(spacing: 0) {
                 ConnectionHeaderBar()
                 makeRootView(for: tab)
+                    .id(tab)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 #if DEBUG
                 DevMemoryHUDBar()

@@ -13,11 +13,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         if let bundleID = Bundle.main.bundleIdentifier {
             let currentPID = ProcessInfo.processInfo.processIdentifier
+            let isRelaunch = CommandLine.arguments.contains("--relaunch")
             let others = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
                 .filter { $0.processIdentifier != currentPID && !$0.isTerminated }
-            if let existing = others.first {
-                existing.activate(options: [.activateAllWindows])
-                exit(0)
+            if !others.isEmpty {
+                if isRelaunch {
+                    for oldApp in others {
+                        if !oldApp.terminate() {
+                            oldApp.forceTerminate()
+                        }
+                    }
+                } else if let existing = others.first {
+                    existing.activate(options: [.activateAllWindows])
+                    exit(0)
+                }
             }
         }
 
