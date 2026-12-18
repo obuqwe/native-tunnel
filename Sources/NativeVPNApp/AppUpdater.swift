@@ -176,6 +176,10 @@ final class AppUpdater: @unchecked Sendable {
         onStateChange(.relaunching)
         await MainActor.run {
             NSApp.terminate(nil)
+            // Fallback in case AppKit defers termination (e.g. sheet dismissal or accessory runloop)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) {
+                exit(0)
+            }
         }
     }
 
@@ -368,13 +372,30 @@ final class AppUpdater: @unchecked Sendable {
         STAGING=\(qStaging)
 
         i=0
-        while [ "$i" -lt 150 ]; do
+        while [ "$i" -lt 40 ]; do
             if ! kill -0 "$PID" 2>/dev/null; then
                 break
             fi
             sleep 0.2
             i=$((i + 1))
         done
+
+        if kill -0 "$PID" 2>/dev/null; then
+            kill -TERM "$PID" 2>/dev/null || true
+            j=0
+            while [ "$j" -lt 15 ]; do
+                if ! kill -0 "$PID" 2>/dev/null; then
+                    break
+                fi
+                sleep 0.2
+                j=$((j + 1))
+            done
+        fi
+
+        if kill -0 "$PID" 2>/dev/null; then
+            kill -KILL "$PID" 2>/dev/null || true
+            sleep 0.5
+        fi
 
         swap_direct() {
             rm -rf "$BACKUP"
@@ -407,7 +428,7 @@ final class AppUpdater: @unchecked Sendable {
         fi
 
         if [ -d "$TARGET" ]; then
-            /usr/bin/open -n "$TARGET"
+            /usr/bin/open "$TARGET"
         fi
 
         rm -rf "$STAGING"

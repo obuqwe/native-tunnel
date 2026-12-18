@@ -477,42 +477,152 @@ private struct NativeLogTextView: NSViewRepresentable {
     @MainActor
     final class Coordinator {
         weak var textView: NSTextView?
-        private var lastFingerprint: (Int, String, String, String)?
+        private var renderedRawLines: [String] = []
+        private var renderedUTF16Counts: [Int] = []
+        private var isShowingEmptyText = false
+        private var lastEmptyText: String = ""
+
+        private static let maxRenderedLines = 500
+        private static let logFont = NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
+        private static let normalAttributes: [NSAttributedString.Key: Any] = [
+            .font: logFont,
+            .foregroundColor: NSColor.labelColor,
+        ]
+        private static let emptyAttributes: [NSAttributedString.Key: Any] = [
+            .font: logFont,
+            .foregroundColor: NSColor.secondaryLabelColor,
+        ]
 
         func update(
             lines: [String],
             emptyText: String,
             scrollView: NSScrollView
         ) {
-            guard let textView else { return }
-            let fingerprint = (
-                lines.count,
-                lines.first ?? "",
-                lines.last ?? "",
-                emptyText
-            )
-            if let last = lastFingerprint, last == fingerprint {
+            guard let textView, let textStorage = textView.textStorage else { return }
+
+            let cappedLines: [String] = lines.count > Self.maxRenderedLines
+                ? Array(lines.suffix(Self.maxRenderedLines))
+                : lines
+
+            if cappedLines.isEmpty {
+                if isShowingEmptyText && lastEmptyText == emptyText {
+                    return
+                }
+                isShowingEmptyText = true
+                lastEmptyText = emptyText
+                renderedRawLines.removeAll(keepingCapacity: true)
+                renderedUTF16Counts.removeAll(keepingCapacity: true)
+                textStorage.setAttributedString(
+                    NSAttributedString(string: emptyText, attributes: Self.emptyAttributes)
+                )
                 return
             }
-            lastFingerprint = fingerprint
+
+            if !isShowingEmptyText && cappedLines == renderedRawLines {
+                return
+            }
 
             let clipBounds = scrollView.contentView.bounds
             let docHeight = textView.bounds.height
             let wasNearBottom = docHeight <= clipBounds.height + 24
                 || (clipBounds.maxY >= docHeight - 30)
 
-            if lines.isEmpty {
-                textView.textColor = .secondaryLabelColor
-                textView.string = emptyText
+            // Check if we can incrementally update (pure append or ring-buffer slide)
+            // instead of replacing the entire document and re-measuring all 500 lines.
+            if !isShowingEmptyText,
+               !renderedRawLines.isEmpty,
+               let dropCount = findOverlapDropCount(old: renderedRawLines, new: cappedLines) {
+                let keptCount = renderedRawLines.count - dropCount
+                let appendedRaw = cappedLines[keptCount...]
+
+                textStorage.beginEditing()
+                if dropCount > 0 {
+                    // Delete the first `dropCount` lines including their trailing newlines.
+                    var deleteUTF16 = 0
+                    for idx in 0..<dropCount {
+                        deleteUTF16 += renderedUTF16Counts[idx]
+                        if idx < renderedUTF16Counts.count - 1 || !appendedRaw.isEmpty {
+                            deleteUTF16 += 1 // '\n'
+                        }
+                    }
+                    let clampedDelete = min(deleteUTF16, textStorage.length)
+                    if clampedDelete > 0 {
+                        textStorage.deleteCharacters(in: NSRange(location: 0, length: clampedDelete))
+                    }
+                    renderedRawLines.removeFirst(dropCount)
+                    renderedUTF16Counts.removeFirst(dropCount)
+                }
+
+                if !appendedRaw.isEmpty {
+                    var chunk = ""
+                    var newCounts: [Int] = []
+                    newCounts.reserveCapacity(appendedRaw.count)
+                    for rawLine in appendedRaw {
+                        let clean = ConnectionsView.stripANSI(rawLine)
+                        if !renderedRawLines.isEmpty || !newCounts.isEmpty {
+                            chunk.append("\n")
+                        }
+                        chunk.append(clean)
+                        newCounts.append(clean.utf16.count)
+                    }
+                    textStorage.append(
+                        NSAttributedString(string: chunk, attributes: Self.normalAttributes)
+                    )
+                    renderedRawLines.append(contentsOf: appendedRaw)
+                    renderedUTF16Counts.append(contentsOf: newCounts)
+                }
+                textStorage.endEditing()
             } else {
-                textView.textColor = .labelColor
-                textView.string = lines
-                    .map(ConnectionsView.stripANSI)
-                    .joined(separator: "\n")
-                if wasNearBottom {
-                    textView.scrollToEndOfDocument(nil)
+                isShowingEmptyText = false
+                lastEmptyText = emptyText
+                var fullText = ""
+                var counts: [Int] = []
+                counts.reserveCapacity(cappedLines.count)
+                for (idx, rawLine) in cappedLines.enumerated() {
+                    let clean = ConnectionsView.stripANSI(rawLine)
+                    if idx > 0 {
+                        fullText.append("\n")
+                    }
+                    fullText.append(clean)
+                    counts.append(clean.utf16.count)
+                }
+                renderedRawLines = cappedLines
+                renderedUTF16Counts = counts
+                textStorage.setAttributedString(
+                    NSAttributedString(string: fullText, attributes: Self.normalAttributes)
+                )
+            }
+
+            if wasNearBottom {
+                textView.scrollToEndOfDocument(nil)
+            }
+        }
+
+        /// Finds the smallest `dropCount` (0..<old.count) such that `old[dropCount...]`
+        /// equals the prefix of `new`. Returns `nil` if the logs were reset or unrelated.
+        private func findOverlapDropCount(old: [String], new: [String]) -> Int? {
+            guard !old.isEmpty, !new.isEmpty else { return nil }
+            // Fast path: pure append (dropCount == 0)
+            if new.count >= old.count, Array(new.prefix(old.count)) == old {
+                return 0
+            }
+            // Sliding window path: match the first line of `new` inside `old`
+            let targetFirst = new[0]
+            for dropCount in 1..<old.count where old[dropCount] == targetFirst {
+                let remaining = old.count - dropCount
+                guard new.count >= remaining else { continue }
+                var matched = true
+                for offset in 1..<remaining {
+                    if old[dropCount + offset] != new[offset] {
+                        matched = false
+                        break
+                    }
+                }
+                if matched {
+                    return dropCount
                 }
             }
+            return nil
         }
     }
 }
@@ -622,55 +732,139 @@ private struct ConnectionsTableView: NSViewRepresentable {
         context.coordinator.connections = connections
 
         if previousIDs == newIDs && tableView.numberOfRows == connections.count {
-            // Same rows in the exact same order: update only changed visible cells in-place
-            // without triggering a full `reloadData()` flicker.
-            let visibleRange = tableView.rows(in: tableView.visibleRect)
-            if visibleRange.length > 0 {
-                let start = max(0, visibleRange.location)
-                let end = min(connections.count, visibleRange.location + visibleRange.length)
-                for row in start..<end
-                where languageChanged || namesChanged || previous[row] != connections[row] {
-                    if let rowView = tableView.rowView(atRow: row, makeIfNecessary: false) {
-                        for colIdx in 0..<tableView.tableColumns.count {
-                            if let cell = rowView.view(atColumn: colIdx) as? NSTableCellView {
-                                let colID = tableView.tableColumns[colIdx].identifier
-                                let value = Coordinator.displayText(
-                                    for: connections[row],
-                                    column: colID,
-                                    language: language,
-                                    outboundNames: outboundNames
-                                )
-                                if cell.textField?.stringValue != value {
-                                    cell.textField?.stringValue = value
-                                    cell.textField?.toolTip = Coordinator.tooltipText(
-                                        for: connections[row],
-                                        column: colID,
-                                        outboundNames: outboundNames,
-                                        fallback: value
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+            updateVisibleRows(
+                in: tableView,
+                previous: previous,
+                current: connections,
+                forceAllVisible: languageChanged || namesChanged
+            )
             return
         }
 
         // Preserve scroll position and selection across structural row insertions/removals.
         let savedOrigin = nsView.contentView.bounds.origin
         context.coordinator.isSyncingSelection = true
-        tableView.reloadData()
+
+        if tableView.numberOfRows == previous.count {
+            let diff = newIDs.difference(from: previousIDs)
+            if diff.count <= 200 {
+                var removed = IndexSet()
+                var inserted = IndexSet()
+                for change in diff {
+                    switch change {
+                    case .remove(let offset, _, _):
+                        removed.insert(offset)
+                    case .insert(let offset, _, _):
+                        inserted.insert(offset)
+                    }
+                }
+                tableView.beginUpdates()
+                if !removed.isEmpty {
+                    tableView.removeRows(at: removed, withAnimation: [])
+                }
+                if !inserted.isEmpty {
+                    tableView.insertRows(at: inserted, withAnimation: [])
+                }
+                tableView.endUpdates()
+
+                let previousByID = Dictionary(
+                    previous.map { ($0.id, $0) },
+                    uniquingKeysWith: { _, latest in latest }
+                )
+                updateVisibleRowsByID(
+                    in: tableView,
+                    previousByID: previousByID,
+                    current: connections,
+                    forceAllVisible: languageChanged || namesChanged
+                )
+            } else {
+                tableView.reloadData()
+            }
+        } else {
+            tableView.reloadData()
+        }
 
         if let selection,
            let row = connections.firstIndex(where: { $0.id == selection }) {
-            tableView.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
-        } else {
+            if tableView.selectedRow != row {
+                tableView.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+            }
+        } else if tableView.selectedRow != -1 {
             tableView.deselectAll(nil)
         }
-        nsView.contentView.scroll(to: savedOrigin)
-        nsView.reflectScrolledClipView(nsView.contentView)
+        if nsView.contentView.bounds.origin != savedOrigin {
+            nsView.contentView.scroll(to: savedOrigin)
+            nsView.reflectScrolledClipView(nsView.contentView)
+        }
         context.coordinator.isSyncingSelection = false
+    }
+
+    private func updateVisibleRows(
+        in tableView: NSTableView,
+        previous: [ClashConnection],
+        current: [ClashConnection],
+        forceAllVisible: Bool
+    ) {
+        let visibleRange = tableView.rows(in: tableView.visibleRect)
+        guard visibleRange.length > 0 else { return }
+        let start = max(0, visibleRange.location)
+        let end = min(current.count, visibleRange.location + visibleRange.length)
+        for row in start..<end where forceAllVisible || previous[row] != current[row] {
+            updateRowCells(in: tableView, row: row, connection: current[row])
+        }
+    }
+
+    private func updateVisibleRowsByID(
+        in tableView: NSTableView,
+        previousByID: [String: ClashConnection],
+        current: [ClashConnection],
+        forceAllVisible: Bool
+    ) {
+        let visibleRange = tableView.rows(in: tableView.visibleRect)
+        guard visibleRange.length > 0 else { return }
+        let start = max(0, visibleRange.location)
+        let end = min(current.count, visibleRange.location + visibleRange.length)
+        for row in start..<end {
+            let conn = current[row]
+            if forceAllVisible || previousByID[conn.id] != conn {
+                updateRowCells(in: tableView, row: row, connection: conn)
+            }
+        }
+    }
+
+    private func updateRowCells(
+        in tableView: NSTableView,
+        row: Int,
+        connection: ClashConnection
+    ) {
+        guard let rowView = tableView.rowView(atRow: row, makeIfNecessary: false) else {
+            return
+        }
+        for colIdx in 0..<tableView.tableColumns.count {
+            guard let cell = rowView.view(atColumn: colIdx) as? NSTableCellView,
+                  let textField = cell.textField else {
+                continue
+            }
+            let colID = tableView.tableColumns[colIdx].identifier
+            let value = Coordinator.displayText(
+                for: connection,
+                column: colID,
+                language: language,
+                outboundNames: outboundNames
+            )
+            if textField.stringValue != value {
+                textField.stringValue = value
+            }
+            let tip = Coordinator.tooltipText(
+                for: connection,
+                column: colID,
+                outboundNames: outboundNames,
+                fallback: value
+            )
+            if textField.toolTip != tip {
+                textField.toolTip = tip
+            }
+        }
     }
 
     private static func columnDefinitions(
@@ -889,13 +1083,20 @@ private struct ConnectionsTableView: NSViewRepresentable {
                 language: language,
                 outboundNames: outboundNames
             )
-            cell.textField?.stringValue = value
-            cell.textField?.toolTip = Self.tooltipText(
-                for: connection,
-                column: identifier,
-                outboundNames: outboundNames,
-                fallback: value
-            )
+            if let textField = cell.textField {
+                if textField.stringValue != value {
+                    textField.stringValue = value
+                }
+                let tip = Self.tooltipText(
+                    for: connection,
+                    column: identifier,
+                    outboundNames: outboundNames,
+                    fallback: value
+                )
+                if textField.toolTip != tip {
+                    textField.toolTip = tip
+                }
+            }
             return cell
         }
 
