@@ -1,5 +1,6 @@
 import AppKit
 import Combine
+import Darwin
 import SwiftUI
 import VPNCore
 
@@ -57,6 +58,11 @@ final class MainWindowController: NSObject, NSWindowDelegate, NSToolbarDelegate 
         }
     }
 
+    private struct ToolbarImageKey: Hashable {
+        let tab: Tab
+        let showsShortcut: Bool
+    }
+
     private let viewModel: AppViewModel
     private var window: NSWindow?
     private var contentController: NSHostingController<AnyView>?
@@ -65,6 +71,7 @@ final class MainWindowController: NSObject, NSWindowDelegate, NSToolbarDelegate 
     private var cancellables = Set<AnyCancellable>()
     private var flagsMonitor: Any?
     private var isCommandHeld = false
+    private var toolbarImageCache: [ToolbarImageKey: NSImage] = [:]
 
     init(viewModel: AppViewModel) {
         self.viewModel = viewModel
@@ -72,13 +79,27 @@ final class MainWindowController: NSObject, NSWindowDelegate, NSToolbarDelegate 
         super.init()
 
         viewModel.$config
-            .sink { [weak self] config in
-                let language = config.settings.effectiveLanguage
+            .map { $0.settings.effectiveLanguage }
+            .removeDuplicates()
+            .sink { [weak self] language in
                 Task { @MainActor in
                     self?.applyLanguage(language)
                 }
             }
             .store(in: &cancellables)
+
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(applicationDidHide(_:)),
+            name: NSApplication.didHideNotification,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(applicationDidUnhide(_:)),
+            name: NSApplication.didUnhideNotification,
+            object: nil
+        )
     }
 
     func show(tab: Tab? = nil) {
@@ -96,6 +117,10 @@ final class MainWindowController: NSObject, NSWindowDelegate, NSToolbarDelegate 
             window.makeKeyAndOrderFront(nil)
             window.orderFrontRegardless()
         }
+        syncMainWindowVisibility()
+        DispatchQueue.main.async { [weak self] in
+            self?.syncMainWindowVisibility()
+        }
         NSRunningApplication.current.activate(options: [.activateAllWindows])
         NSApp.activate()
     }
@@ -103,11 +128,25 @@ final class MainWindowController: NSObject, NSWindowDelegate, NSToolbarDelegate 
     func windowWillClose(_ notification: Notification) {
         removeFlagsMonitor()
         setCommandHeld(false)
+        viewModel.setMainWindowVisible(false)
+        removeWindowVisibilityObservers()
+        #if DEBUG
+        DevMemoryTracker.shared.stopSampling()
+        #endif
         viewModel.setConnectionsTabActive(false)
+        window?.toolbar?.delegate = nil
+        window?.toolbar = nil
         window?.contentViewController = nil
         window?.contentView = nil
+        window?.delegate = nil
         contentController = nil
         window = nil
+        toolbarImageCache.removeAll(keepingCapacity: false)
+        viewModel.compiledConfigPreview = ""
+        AppDiscovery.shared.clear()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+            _ = malloc_zone_pressure_relief(nil, 0)
+        }
         _ = NSApp.setActivationPolicy(.accessory)
     }
 
@@ -137,10 +176,84 @@ final class MainWindowController: NSObject, NSWindowDelegate, NSToolbarDelegate 
         window.toolbarStyle = .unified
 
         self.window = window
+        installWindowVisibilityObservers(for: window)
         window.setContentSize(NSSize(width: 980, height: 680))
         window.center()
         installFlagsMonitor()
         selectTab(selectedTab)
+    }
+
+    private func installWindowVisibilityObservers(for window: NSWindow) {
+        let center = NotificationCenter.default
+        center.addObserver(
+            self,
+            selector: #selector(windowWillMiniaturize(_:)),
+            name: NSWindow.willMiniaturizeNotification,
+            object: window
+        )
+        center.addObserver(
+            self,
+            selector: #selector(windowDidDeminiaturize(_:)),
+            name: NSWindow.didDeminiaturizeNotification,
+            object: window
+        )
+        center.addObserver(
+            self,
+            selector: #selector(windowDidChangeOcclusionState(_:)),
+            name: NSWindow.didChangeOcclusionStateNotification,
+            object: window
+        )
+    }
+
+    private func removeWindowVisibilityObservers() {
+        guard let window else { return }
+        let center = NotificationCenter.default
+        center.removeObserver(
+            self,
+            name: NSWindow.willMiniaturizeNotification,
+            object: window
+        )
+        center.removeObserver(
+            self,
+            name: NSWindow.didDeminiaturizeNotification,
+            object: window
+        )
+        center.removeObserver(
+            self,
+            name: NSWindow.didChangeOcclusionStateNotification,
+            object: window
+        )
+    }
+
+    private func syncMainWindowVisibility() {
+        guard let window,
+              !NSApp.isHidden,
+              !window.isMiniaturized,
+              window.occlusionState.contains(.visible) else {
+            viewModel.setMainWindowVisible(false)
+            return
+        }
+        viewModel.setMainWindowVisible(true)
+    }
+
+    @objc private func applicationDidHide(_ notification: Notification) {
+        viewModel.setMainWindowVisible(false)
+    }
+
+    @objc private func applicationDidUnhide(_ notification: Notification) {
+        syncMainWindowVisibility()
+    }
+
+    @objc func windowWillMiniaturize(_ notification: Notification) {
+        viewModel.setMainWindowVisible(false)
+    }
+
+    @objc func windowDidDeminiaturize(_ notification: Notification) {
+        syncMainWindowVisibility()
+    }
+
+    @objc func windowDidChangeOcclusionState(_ notification: Notification) {
+        syncMainWindowVisibility()
     }
 
     private func installFlagsMonitor() {
@@ -181,6 +294,13 @@ final class MainWindowController: NSObject, NSWindowDelegate, NSToolbarDelegate 
         selectedTab = tab
         window?.toolbar?.selectedItemIdentifier = tab.toolbarIdentifier
 
+        #if DEBUG
+        DevMemoryTracker.shared.willSwitchTab(
+            to: tab.rawValue,
+            label: tab.title(viewModel.language)
+        )
+        #endif
+
         viewModel.setConnectionsTabActive(tab == .connections)
 
         let rootView = makeWindowRootView(for: tab, language: viewModel.language)
@@ -209,6 +329,9 @@ final class MainWindowController: NSObject, NSWindowDelegate, NSToolbarDelegate 
                 ConnectionHeaderBar()
                 makeRootView(for: tab)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                #if DEBUG
+                DevMemoryHUDBar()
+                #endif
             }
             .environmentObject(viewModel)
             .environment(
@@ -276,6 +399,16 @@ final class MainWindowController: NSObject, NSWindowDelegate, NSToolbarDelegate 
         for tab: Tab,
         title: String
     ) -> NSImage? {
+        let showShortcut = isCommandHeld
+        let cacheKey = ToolbarImageKey(
+            tab: tab,
+            showsShortcut: showShortcut
+        )
+        if let cachedImage = toolbarImageCache[cacheKey] {
+            cachedImage.accessibilityDescription = title
+            return cachedImage
+        }
+
         let canvasSize = NSSize(width: 32, height: 22)
         let symbolConfiguration = NSImage.SymbolConfiguration(
             pointSize: 15,
@@ -288,7 +421,6 @@ final class MainWindowController: NSObject, NSWindowDelegate, NSToolbarDelegate 
             return nil
         }
 
-        let showShortcut = isCommandHeld
         let shortcutNumber = tab.shortcutNumber
         let symbolRect = NSRect(
             x: (canvasSize.width - baseSymbol.size.width) / 2,
@@ -362,6 +494,7 @@ final class MainWindowController: NSObject, NSWindowDelegate, NSToolbarDelegate 
             return true
         }
         image.isTemplate = !showShortcut
+        toolbarImageCache[cacheKey] = image
         return image
     }
 

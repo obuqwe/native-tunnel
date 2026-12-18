@@ -6,6 +6,7 @@ import VPNCore
 struct SubscriptionsView: View {
     @EnvironmentObject private var viewModel: AppViewModel
     @State private var showingAddURLSheet = false
+    @State private var showingExternalImportSheet = false
     @State private var isAddHovered = false
 
     private var language: AppLanguage {
@@ -85,6 +86,9 @@ struct SubscriptionsView: View {
                         Button(L10n.t("subscriptions.import_file", language)) {
                             Task { await viewModel.importFromFile() }
                         }
+                        Button(L10n.t("import.external.menu_title", language)) {
+                            showingExternalImportSheet = true
+                        }
                     }
                     .padding(.top, UISpacing.xs)
                 }
@@ -104,6 +108,10 @@ struct SubscriptionsView: View {
         }
         .sheet(isPresented: $showingAddURLSheet) {
             AddSubscriptionURLSheet()
+                .environmentObject(viewModel)
+        }
+        .sheet(isPresented: $showingExternalImportSheet) {
+            ExternalImportSheet()
                 .environmentObject(viewModel)
         }
     }
@@ -136,6 +144,17 @@ struct SubscriptionsView: View {
                 Label(
                     L10n.t("subscriptions.import_file", language),
                     systemImage: "doc.badge.plus"
+                )
+            }
+
+            Divider()
+
+            Button {
+                showingExternalImportSheet = true
+            } label: {
+                Label(
+                    L10n.t("import.external.menu_title", language),
+                    systemImage: "square.and.arrow.down.on.square"
                 )
             }
         } label: {
@@ -618,7 +637,7 @@ private struct SubscriptionCard: View {
 
     @ViewBuilder
     private func serverList(_ subscription: Subscription) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
+        LazyVStack(alignment: .leading, spacing: 4) {
             Text(L10n.t("subscriptions.server_selection_note", language))
                 .font(.caption)
                 .foregroundStyle(.secondary)

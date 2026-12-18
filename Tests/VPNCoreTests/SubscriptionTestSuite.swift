@@ -1435,7 +1435,12 @@ private func runSubscriptionMergerTests(_ t: TestRunner) {
 
         try t.expectEqual(merge.nodesUpdated, true)
         try t.expectEqual(merge.error, nil)
-        try t.expectEqual(merge.subscription.nodes, [deNew, relayNew, renameNew])
+        var expectedDE = deNew
+        expectedDE.id = deOld.id
+        try t.expectEqual(
+            merge.subscription.nodes,
+            [expectedDE, relayNew, renameNew]
+        )
         try t.expectEqual(
             merge.remappedNodeKeys,
             [
@@ -1509,6 +1514,77 @@ private func runSubscriptionMergerTests(_ t: TestRunner) {
                 nodeKey: relayNew.nodeKey,
                 fallbackToSubAuto: true
             )
+        )
+    }
+
+    t.test("SubscriptionMerger: preserves ServerNode.id and ignores metadata-only node changes") {
+        let subscriptionID = UUID()
+        let oldDate = Date(timeIntervalSince1970: 1_700_000_000)
+        let fetchDate = Date(timeIntervalSince1970: 1_700_003_600)
+        let oldNode = ServerNode(
+            name: "DE-1 [Load: 48%]",
+            proto: .vless,
+            server: "de.example.com",
+            port: 443,
+            uuid: "b831381d-6324-4d53-ad4f-8cda48b30811"
+        )
+        let incomingNode = ServerNode(
+            name: "DE-1 [Load: 72%]",
+            proto: .vless,
+            server: "de.example.com",
+            port: 443,
+            uuid: "b831381d-6324-4d53-ad4f-8cda48b30811"
+        )
+        try t.expectEqual(oldNode.nodeKey, incomingNode.nodeKey)
+        try t.expect(oldNode.id != incomingNode.id, "fresh parse generates a new id")
+
+        let existing = Subscription(
+            id: subscriptionID,
+            name: "Stable IDs",
+            url: "https://provider.example.com/sub",
+            lastUpdated: oldDate,
+            announce: "Old announcement",
+            userInfo: SubscriptionUserInfo(uploadBytes: 1, downloadBytes: 2),
+            nodes: [oldNode],
+            selectedNodeKey: oldNode.nodeKey
+        )
+        let result = SubscriptionFetchResult(
+            nodes: [incomingNode],
+            responseHeaders: SubscriptionResponseHeaders(
+                userInfo: SubscriptionUserInfo(
+                    uploadBytes: 3,
+                    downloadBytes: 4
+                ),
+                announce: "New announcement"
+            ),
+            fetchedAt: fetchDate
+        )
+
+        let merged = SubscriptionMerger.merge(
+            existing: existing,
+            result: result
+        )
+        let mergedNode = try requireValue(
+            merged.subscription.nodes.first,
+            "merged node"
+        )
+        try t.expectEqual(mergedNode.id, oldNode.id)
+        try t.expect(
+            mergedNode.hasSameCoreConfiguration(as: oldNode),
+            "metadata-only update must not require a core reload"
+        )
+        try t.expectEqual(merged.subscription.lastUpdated, fetchDate)
+        try t.expectEqual(merged.subscription.announce, "New announcement")
+        try t.expectEqual(
+            merged.subscription.userInfo,
+            SubscriptionUserInfo(uploadBytes: 3, downloadBytes: 4)
+        )
+
+        var changedEndpoint = incomingNode
+        changedEndpoint.port = 8443
+        try t.expect(
+            !changedEndpoint.hasSameCoreConfiguration(as: oldNode),
+            "network parameter changes must require a core reload"
         )
     }
 
@@ -1742,6 +1818,21 @@ private func runConfigStoreTests(_ t: TestRunner) {
 // MARK: - App Settings Models
 
 private func runSettingsModelTests(_ t: TestRunner) {
+    t.test("CoreMemoryPolicy: defaults, clamping, and soft GOMEMLIMIT") {
+        try t.expectEqual(AppSettings().gogc, 50)
+        try t.expectEqual(CoreMemoryPolicy.clampedMemoryLimitMB(1), 32)
+        try t.expectEqual(CoreMemoryPolicy.clampedMemoryLimitMB(96), 96)
+        try t.expectEqual(CoreMemoryPolicy.clampedMemoryLimitMB(1024), 512)
+        try t.expectEqual(CoreMemoryPolicy.clampedGOGC(1), 10)
+        try t.expectEqual(CoreMemoryPolicy.clampedGOGC(50), 50)
+        try t.expectEqual(CoreMemoryPolicy.clampedGOGC(999), 200)
+        try t.expectEqual(CoreMemoryPolicy.softGoMemoryLimitMiB(for: 32), 24)
+        try t.expectEqual(CoreMemoryPolicy.softGoMemoryLimitMiB(for: 64), 48)
+        try t.expectEqual(CoreMemoryPolicy.softGoMemoryLimitMiB(for: 96), 72)
+        try t.expectEqual(CoreMemoryPolicy.softGoMemoryLimitMiB(for: 128), 96)
+        try t.expectEqual(CoreMemoryPolicy.softGoMemoryLimitMiB(for: 512), 384)
+    }
+
     t.test("AppSettings: legacy JSON without new optional fields uses defaults") {
         let legacyJSON = """
         {

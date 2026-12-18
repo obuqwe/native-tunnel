@@ -56,6 +56,9 @@ struct SettingsView: View {
                 warnings: viewModel.compileWarnings,
                 language: language
             )
+            .onDisappear {
+                viewModel.compiledConfigPreview = ""
+            }
         }
         .confirmationDialog(
             L10n.t("settings.tunnel.uninstall_confirm.title", language),
@@ -1130,13 +1133,7 @@ private struct CompiledConfigSheet: View {
                 .clipShape(RoundedRectangle(cornerRadius: 6))
             }
 
-            ScrollView([.vertical, .horizontal]) {
-                Text(text)
-                    .font(.system(size: 11, design: .monospaced))
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(8)
-            }
+            CompiledJSONTextView(text: text)
             .background(Color(nsColor: .textBackgroundColor))
             .clipShape(RoundedRectangle(cornerRadius: 6))
             .overlay(
@@ -1146,5 +1143,60 @@ private struct CompiledConfigSheet: View {
         }
         .padding(14)
         .frame(width: 800, height: 640)
+    }
+}
+
+@MainActor
+private struct CompiledJSONTextView: NSViewRepresentable {
+    let text: String
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator()
+    }
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let scrollView = NSScrollView()
+        scrollView.hasVerticalScroller = true
+        scrollView.hasHorizontalScroller = false
+        scrollView.autohidesScrollers = true
+        scrollView.borderType = .noBorder
+        scrollView.drawsBackground = true
+        scrollView.backgroundColor = .textBackgroundColor
+
+        let textView = NSTextView()
+        textView.isEditable = false
+        textView.isSelectable = true
+        textView.isRichText = false
+        textView.usesFindBar = true
+        textView.font = NSFont.monospacedSystemFont(
+            ofSize: 11,
+            weight: .regular
+        )
+        textView.textColor = .labelColor
+        textView.backgroundColor = .textBackgroundColor
+        textView.textContainerInset = NSSize(width: 8, height: 8)
+        textView.autoresizingMask = [.width]
+        textView.textContainer?.widthTracksTextView = true
+
+        scrollView.documentView = textView
+        context.coordinator.textView = textView
+        context.coordinator.update(text: text)
+        return scrollView
+    }
+
+    func updateNSView(_ nsView: NSScrollView, context: Context) {
+        context.coordinator.update(text: text)
+    }
+
+    @MainActor
+    final class Coordinator {
+        weak var textView: NSTextView?
+        private var lastText: String?
+
+        func update(text: String) {
+            guard let textView, text != lastText else { return }
+            lastText = text
+            textView.string = text
+        }
     }
 }

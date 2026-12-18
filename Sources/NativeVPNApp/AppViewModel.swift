@@ -15,10 +15,13 @@ final class AppViewModel: ObservableObject {
     }
 
     struct CompiledRuntime {
-        let compiled: CompiledSingBoxConfig
         let secret: String
+        let outboundTagsByNodeKey: [String: String]
+        let subscriptionAutoTags: [UUID: String]
+        let subscriptionSelectTags: [UUID: String]
         let emittedOutboundTags: Set<String>
         let globalProxyMembers: Set<String>
+        let subscriptionSelectMembers: [String: Set<String>]
     }
 
     struct PendingUndo {
@@ -29,9 +32,15 @@ final class AppViewModel: ObservableObject {
 
     @Published var config: NativeVPNConfig = NativeVPNConfig() {
         didSet {
-            guard didFinishInitialLoad, !isBulkMutating, config != oldValue else {
+            guard didFinishInitialLoad, config != oldValue else {
                 return
             }
+            if outboundDisplayNamesCache != nil,
+               oldValue.subscriptions != config.subscriptions
+                || oldValue.settings.effectiveLanguage != config.settings.effectiveLanguage {
+                outboundDisplayNamesCache = nil
+            }
+            guard !isBulkMutating else { return }
             scheduleSave()
             if !suppressAutomaticReload,
                requiresCoreReload(from: oldValue, to: config) {
@@ -50,7 +59,24 @@ final class AppViewModel: ObservableObject {
     @Published var downloadTotal: Int64 = 0
     @Published var uploadTotal: Int64 = 0
     @Published var recentLogs: [String] = []
-    @Published var isConnectionsPaused: Bool = false
+    @Published var isConnectionsPaused: Bool = false {
+        didSet {
+            guard oldValue != isConnectionsPaused else { return }
+            reconcileConnectionsPolling()
+        }
+    }
+    @Published var logsExpanded: Bool = true {
+        didSet {
+            guard oldValue != logsExpanded else { return }
+            reconcileConnectionsPolling()
+        }
+    }
+    @Published private(set) var isMainWindowVisible = false {
+        didSet {
+            guard oldValue != isMainWindowVisible else { return }
+            reconcileConnectionsPolling()
+        }
+    }
     @Published var serverDelays: [String: Int] = [:]
     @Published var pingingKeys: Set<String> = []
     @Published var failedPingKeys: Set<String> = []
@@ -96,7 +122,14 @@ final class AppViewModel: ObservableObject {
     var updateInstallTask: Task<Void, Never>?
     var saveDebounceTask: Task<Void, Never>?
     var reloadDebounceTask: Task<Void, Never>?
+    var activeReloadTask: Task<Void, Never>?
+    var ruleSetPrefetchTask: Task<Void, Never>?
+    var pendingAppRuleDomains: [UUID: [String]] = [:]
+    var pendingAppRuleDomainsTasks: [UUID: Task<Void, Never>] = [:]
     var undoExpiryTask: Task<Void, Never>?
+    var pingInFlightKeys: Set<String> = []
+    var pingGenerationCounter: UInt64 = 0
+    var pingGenerationByKey: [String: UInt64] = [:]
     var relatedProcessScanTasks: [UUID: Task<Void, Never>] = [:]
     var queuedRelatedProcessPrompts: [RelatedProcessesPrompt] = []
 
@@ -105,9 +138,15 @@ final class AppViewModel: ObservableObject {
     var suppressAutomaticReload = false
     var hasStarted = false
     var isReloading = false
+    var pendingReloadAfterCurrent = false
+    var sessionGeneration: UInt64 = 0
+    var statusPollGeneration: UInt64 = 0
+    var connectionsPollGeneration: UInt64 = 0
+    var logsPollGeneration: UInt64 = 0
     var isShuttingDown = false
     var didMigrateEnabledRuleSetsToHostRules = false
     var isAppCreationSheetPresented = false
+    private var outboundDisplayNamesCache: [String: String]?
 
     init() {
         var loadedConfig: NativeVPNConfig
@@ -183,32 +222,37 @@ final class AppViewModel: ObservableObject {
 
     /// Maps internal sing-box outbound/group tags to human-readable server/subscription names.
     func outboundDisplayNames() -> [String: String] {
+        if let outboundDisplayNamesCache {
+            return outboundDisplayNamesCache
+        }
+
         var names: [String: String] = [
             "direct": L10n.t("route.direct", language),
             "block": L10n.t("route.block", language),
             "global-proxy": L10n.t("route.globalProxy", language),
         ]
-        if let compiled = activeRuntime?.compiled {
+        if let runtime = activeRuntime {
             var nodeNameByKey: [String: String] = [:]
             for sub in config.subscriptions {
                 for node in sub.nodes {
                     nodeNameByKey[node.nodeKey] = node.name
                 }
             }
-            for (nodeKey, tag) in compiled.outboundTagsByNodeKey {
+            for (nodeKey, tag) in runtime.outboundTagsByNodeKey {
                 if let name = nodeNameByKey[nodeKey] {
                     names[tag] = name
                 }
             }
             for sub in config.subscriptions {
-                if let autoTag = compiled.subscriptionAutoTags[sub.id] {
+                if let autoTag = runtime.subscriptionAutoTags[sub.id] {
                     names[autoTag] = "\(sub.name) (\(L10n.t("subscriptions.auto_fastest", language)))"
                 }
-                if let selectTag = compiled.subscriptionSelectTags[sub.id] {
+                if let selectTag = runtime.subscriptionSelectTags[sub.id] {
                     names[selectTag] = sub.name
                 }
             }
         }
+        outboundDisplayNamesCache = names
         return names
     }
 
@@ -274,6 +318,14 @@ final class AppViewModel: ObservableObject {
     func connect() async {
         guard !isBusy, !isConnected else { return }
 
+        sessionGeneration &+= 1
+        let generation = sessionGeneration
+        reloadDebounceTask?.cancel()
+        reloadDebounceTask = nil
+        activeReloadTask?.cancel()
+        activeReloadTask = nil
+        pendingReloadAfterCurrent = false
+
         let mode = config.settings.tunnelMode
         errorMessage = nil
         statusMessage = nil
@@ -282,16 +334,17 @@ final class AppViewModel: ObservableObject {
         let compileSnapshot = config
 
         do {
-            let runtime = try compileRuntime(mode: mode)
-            activeRuntime = runtime
+            let compilation = try compileRuntime(mode: mode)
+            let runtime = compilation.runtime
+            setActiveRuntime(runtime)
             activeTunnelMode = mode
-            compileWarnings = runtime.compiled.warnings
+            compileWarnings = compilation.compiled.warnings
 
             switch mode {
             case .tun:
                 let killSwitchEnabled = config.settings.effectiveKillSwitchEnabled
                 let payload = StartPayload(
-                    configJSON: runtime.compiled.jsonData,
+                    configJSON: compilation.compiled.jsonData,
                     memoryLimitMB: max(1, config.settings.memoryLimitMB),
                     gogc: max(1, config.settings.gogc),
                     enableSystemProxy: false,
@@ -303,18 +356,26 @@ final class AppViewModel: ObservableObject {
                     killSwitchTunInterface: config.settings.tunInterfaceName
                 )
                 let response = try await ipcClient.send(.start(payload))
+                guard sessionGeneration == generation else { return }
                 try applyDaemonResponse(response, fallbackSecret: runtime.secret)
 
             case .systemProxy:
                 let runner = LocalSystemProxyRunner()
                 let status = try await runner.start(
-                    configJSON: runtime.compiled.jsonData,
+                    configJSON: compilation.compiled.jsonData,
                     memoryLimitMB: config.settings.memoryLimitMB,
                     gogc: config.settings.gogc,
                     mixedProxyPort: config.settings.mixedProxyPort,
                     applySystemProxy: true,
                     language: config.settings.effectiveLanguage
                 )
+                guard sessionGeneration == generation else {
+                    await runner.stop(
+                        resetSystemProxy: runner.hasConfiguredSystemProxy,
+                        language: config.settings.effectiveLanguage
+                    )
+                    return
+                }
                 localRunner = runner
                 localStatus = status
                 systemProxyConfigured = status.systemProxyEnabled
@@ -334,9 +395,9 @@ final class AppViewModel: ObservableObject {
             if isConnected {
                 startStatusPolling()
                 if isConnectionsTabActive {
-                    startConnectionsPolling()
-                    startLogsPolling()
+                    reconcileConnectionsPolling()
                 }
+                scheduleRuleSetCachePrefetch(mode: mode)
                 if requiresCoreReload(from: compileSnapshot, to: config),
                    activeTunnelMode == config.settings.tunnelMode {
                     scheduleReloadAfterConfigChange()
@@ -352,6 +413,15 @@ final class AppViewModel: ObservableObject {
 
     func disconnect() async {
         guard connectionState != .disconnecting else { return }
+        sessionGeneration &+= 1
+        reloadDebounceTask?.cancel()
+        reloadDebounceTask = nil
+        activeReloadTask?.cancel()
+        activeReloadTask = nil
+        ruleSetPrefetchTask?.cancel()
+        ruleSetPrefetchTask = nil
+        pendingReloadAfterCurrent = false
+
         let wasConnected = isConnected
         let mode = activeTunnelMode ?? config.settings.tunnelMode
         let language = config.settings.effectiveLanguage
@@ -433,7 +503,9 @@ final class AppViewModel: ObservableObject {
     }
 
     func refreshRuntimeStatusNow() async {
-        refreshUIMemory()
+        if isMainWindowVisible {
+            refreshUIMemory()
+        }
         if isConnected {
             await refreshRuntimeStatus()
         } else {
@@ -474,10 +546,7 @@ final class AppViewModel: ObservableObject {
         isConnectionsTabActive = active
 
         if active {
-            if isConnected {
-                startConnectionsPolling()
-                startLogsPolling()
-            }
+            reconcileConnectionsPolling()
         } else {
             stopConnectionsPolling()
             stopLogsPolling()
@@ -486,6 +555,11 @@ final class AppViewModel: ObservableObject {
             uploadTotal = 0
             recentLogs = []
         }
+    }
+
+    func setMainWindowVisible(_ visible: Bool) {
+        guard isMainWindowVisible != visible else { return }
+        isMainWindowVisible = visible
     }
 
     func closeAllConnections() async {
@@ -521,8 +595,23 @@ final class AppViewModel: ObservableObject {
     ) {
         undoExpiryTask?.cancel()
         undoExpiryTask = nil
-        pendingUndo = PendingUndo(message: message, restore: restore)
+        let entry = PendingUndo(message: message, restore: restore)
+        pendingUndo = entry
         statusMessage = nil
+        undoExpiryTask = Task { [weak self] in
+            do {
+                try await Task.sleep(for: .seconds(10))
+            } catch {
+                return
+            }
+            guard let self,
+                  !Task.isCancelled,
+                  self.pendingUndo?.id == entry.id else {
+                return
+            }
+            self.undoExpiryTask = nil
+            self.pendingUndo = nil
+        }
     }
 
     func performUndo() {
@@ -553,6 +642,7 @@ final class AppViewModel: ObservableObject {
 
     func shutdown() async {
         guard !isShuttingDown else { return }
+        flushPendingAppRuleDomainsUpdates(reload: false)
         isShuttingDown = true
         stopAllPolling()
         autoUpdateTask?.cancel()
@@ -568,6 +658,10 @@ final class AppViewModel: ObservableObject {
         relatedProcessesPrompt = nil
         reloadDebounceTask?.cancel()
         reloadDebounceTask = nil
+        activeReloadTask?.cancel()
+        activeReloadTask = nil
+        ruleSetPrefetchTask?.cancel()
+        ruleSetPrefetchTask = nil
         saveConfigNow()
         if isConnected || isBusy {
             await disconnect()
@@ -606,6 +700,39 @@ final class AppViewModel: ObservableObject {
 
         if reload, requiresCoreReload(from: previous, to: updated) {
             scheduleReloadAfterConfigChange()
+        }
+    }
+
+    func scheduleAppRuleDomainsUpdate(ruleID: UUID, domains: [String]) {
+        pendingAppRuleDomains[ruleID] = domains
+        pendingAppRuleDomainsTasks[ruleID]?.cancel()
+        pendingAppRuleDomainsTasks[ruleID] = Task { [weak self] in
+            do {
+                try await Task.sleep(for: .milliseconds(400))
+            } catch {
+                return
+            }
+            guard let self, !Task.isCancelled else { return }
+            self.commitPendingAppRuleDomains(ruleID: ruleID, reload: true)
+        }
+    }
+
+    func commitPendingAppRuleDomains(ruleID: UUID, reload: Bool = true) {
+        pendingAppRuleDomainsTasks.removeValue(forKey: ruleID)?.cancel()
+        guard let domains = pendingAppRuleDomains.removeValue(forKey: ruleID),
+              let rule = appRule(withID: ruleID),
+              domains != rule.domainSuffixes else {
+            return
+        }
+        mutateAppRule(id: ruleID, reload: reload) { appRule in
+            appRule.domainSuffixes = domains
+        }
+    }
+
+    func flushPendingAppRuleDomainsUpdates(reload: Bool = false) {
+        let ids = Array(pendingAppRuleDomains.keys)
+        for id in ids {
+            commitPendingAppRuleDomains(ruleID: id, reload: reload)
         }
     }
 
@@ -667,9 +794,20 @@ final class AppViewModel: ObservableObject {
         }
         for (lhs, rhs) in zip(old.subscriptions, new.subscriptions) {
             if lhs.id != rhs.id
-                || lhs.enabled != rhs.enabled
-                || lhs.selectedNodeKey != rhs.selectedNodeKey
-                || lhs.nodes != rhs.nodes {
+                || lhs.enabled != rhs.enabled {
+                return true
+            }
+            guard lhs.enabled else {
+                continue
+            }
+            if lhs.selectedNodeKey != rhs.selectedNodeKey {
+                return true
+            }
+            if lhs.nodes.count != rhs.nodes.count {
+                return true
+            }
+            for (lhsNode, rhsNode) in zip(lhs.nodes, rhs.nodes)
+            where !lhsNode.hasSameCoreConfiguration(as: rhsNode) {
                 return true
             }
         }
@@ -678,7 +816,12 @@ final class AppViewModel: ObservableObject {
 
     func scheduleReloadAfterConfigChange() {
         reloadDebounceTask?.cancel()
+        reloadDebounceTask = nil
         guard isConnected, activeTunnelMode == config.settings.tunnelMode else {
+            return
+        }
+        if isReloading {
+            pendingReloadAfterCurrent = true
             return
         }
         reloadDebounceTask = Task { [weak self] in
@@ -692,25 +835,80 @@ final class AppViewModel: ObservableObject {
                   self.isConnected else {
                 return
             }
+            self.reloadDebounceTask = nil
+            self.startSerializedReload()
+        }
+    }
+
+    private func startSerializedReload() {
+        if isReloading {
+            pendingReloadAfterCurrent = true
+            return
+        }
+        activeReloadTask = Task { [weak self] in
+            guard let self else { return }
             await self.reloadActiveConfiguration()
+            self.activeReloadTask = nil
         }
     }
 
     func reloadActiveConfiguration() async {
-        guard isConnected, let mode = activeTunnelMode else { return }
-        guard mode == config.settings.tunnelMode else { return }
-        let language = config.settings.effectiveLanguage
+        if isReloading {
+            pendingReloadAfterCurrent = true
+            return
+        }
+        guard isConnected,
+              let mode = activeTunnelMode,
+              mode == config.settings.tunnelMode else {
+            return
+        }
 
+        let generation = sessionGeneration
         isReloading = true
-        defer { isReloading = false }
+        defer {
+            if sessionGeneration == generation {
+                pendingReloadAfterCurrent = false
+            }
+            isReloading = false
+        }
+
+        repeat {
+            pendingReloadAfterCurrent = false
+            await reloadActiveConfigurationOnce(expectedGeneration: generation)
+        } while shouldRunPendingReload(expectedGeneration: generation)
+    }
+
+    private func shouldRunPendingReload(expectedGeneration: UInt64) -> Bool {
+        guard pendingReloadAfterCurrent,
+              sessionGeneration == expectedGeneration,
+              isConnected,
+              !isShuttingDown,
+              !Task.isCancelled,
+              let mode = activeTunnelMode,
+              mode == config.settings.tunnelMode else {
+            return false
+        }
+        return true
+    }
+
+    private func reloadActiveConfigurationOnce(expectedGeneration: UInt64) async {
+        guard sessionGeneration == expectedGeneration,
+              isConnected,
+              let mode = activeTunnelMode,
+              mode == config.settings.tunnelMode else {
+            return
+        }
+        let language = config.settings.effectiveLanguage
+        let expectedRunner = localRunner
 
         do {
-            let runtime = try compileRuntime(mode: mode)
+            let compilation = try compileRuntime(mode: mode)
+            let runtime = compilation.runtime
             switch mode {
             case .tun:
                 let killSwitchEnabled = config.settings.effectiveKillSwitchEnabled
                 let payload = StartPayload(
-                    configJSON: runtime.compiled.jsonData,
+                    configJSON: compilation.compiled.jsonData,
                     memoryLimitMB: max(1, config.settings.memoryLimitMB),
                     gogc: max(1, config.settings.gogc),
                     enableSystemProxy: false,
@@ -722,25 +920,33 @@ final class AppViewModel: ObservableObject {
                     killSwitchTunInterface: config.settings.tunInterfaceName
                 )
                 let response = try await ipcClient.send(.reload(payload))
+                guard sessionGeneration == expectedGeneration, !Task.isCancelled else {
+                    return
+                }
                 try applyDaemonResponse(response, fallbackSecret: runtime.secret)
-                activeRuntime = runtime
-                compileWarnings = runtime.compiled.warnings
+                setActiveRuntime(runtime)
+                compileWarnings = compilation.compiled.warnings
 
             case .systemProxy:
-                guard let runner = localRunner else {
+                guard let runner = expectedRunner else {
                     await disconnect()
                     return
                 }
                 let status = try await runner.reload(
-                    configJSON: runtime.compiled.jsonData,
+                    configJSON: compilation.compiled.jsonData,
                     memoryLimitMB: config.settings.memoryLimitMB,
                     gogc: config.settings.gogc,
                     mixedProxyPort: config.settings.mixedProxyPort,
                     language: language
                 )
+                guard sessionGeneration == expectedGeneration,
+                      !Task.isCancelled,
+                      localRunner === runner else {
+                    return
+                }
                 localStatus = status
-                activeRuntime = runtime
-                compileWarnings = runtime.compiled.warnings
+                setActiveRuntime(runtime)
+                compileWarnings = compilation.compiled.warnings
                 configureClashClient(
                     port: config.settings.clashAPIPort,
                     secret: runtime.secret
@@ -754,6 +960,9 @@ final class AppViewModel: ObservableObject {
             statusMessage = L10n.t("status.settings_applied", language)
             startStatusPolling()
         } catch {
+            guard sessionGeneration == expectedGeneration, !Task.isCancelled else {
+                return
+            }
             let friendly = friendlyConnectionError(error: error, mode: mode)
             errorMessage = L10n.format(
                 "error.apply_settings",
@@ -761,13 +970,16 @@ final class AppViewModel: ObservableObject {
                 friendly
             )
             if mode == .systemProxy {
-                if let runner = localRunner {
+                if let runner = localRunner, runner === expectedRunner {
                     await runner.stop(
                         resetSystemProxy: runner.hasConfiguredSystemProxy,
                         language: language
                     )
-                    localRunner = nil
+                    if localRunner === runner {
+                        localRunner = nil
+                    }
                 }
+                guard sessionGeneration == expectedGeneration else { return }
                 cleanupRuntimeState()
                 connectionState = .failed(friendly)
                 stopAllPolling()
@@ -797,6 +1009,9 @@ final class AppViewModel: ObservableObject {
             hosts.append(normalized)
         }
 
+        // Only VPN server endpoints belong in the Kill Switch allowlist.
+        // KillSwitchManager resolves hostnames before enabling pf; public DNS
+        // resolvers are intentionally excluded to prevent direct DNS leaks.
         let enabledSubscriptions = config.subscriptions.filter(\.enabled)
         for subscription in enabledSubscriptions {
             guard let selectedKey = subscription.selectedNodeKey,
@@ -817,7 +1032,9 @@ final class AppViewModel: ObservableObject {
 
     // MARK: - Runtime Compilation & Clash API
 
-    func compileRuntime(mode: TunnelMode) throws -> CompiledRuntime {
+    func compileRuntime(
+        mode: TunnelMode
+    ) throws -> (compiled: CompiledSingBoxConfig, runtime: CompiledRuntime) {
         let secret = LocalSystemProxyRunner.generateClashAPISecret()
         let cachePath: String
         let ruleSetsPath: String
@@ -837,7 +1054,163 @@ final class AppViewModel: ObservableObject {
             cacheFilePath: cachePath,
             ruleSetsDirectory: ruleSetsPath
         )
-        return Self.makeRuntime(compiled: compiled, secret: secret)
+        return (
+            compiled: compiled,
+            runtime: Self.makeRuntime(compiled: compiled, secret: secret)
+        )
+    }
+
+    private func scheduleRuleSetCachePrefetch(mode: TunnelMode) {
+        ruleSetPrefetchTask?.cancel()
+        let proxyPort = config.settings.mixedProxyPort
+        let generation = sessionGeneration
+        ruleSetPrefetchTask = Task { [weak self] in
+            // Wait briefly for the tunnel/mixed proxy to accept connections before prefetching .srs
+            do {
+                try await Task.sleep(for: .seconds(2))
+            } catch {
+                return
+            }
+            while !Task.isCancelled {
+                guard let self,
+                      self.sessionGeneration == generation,
+                      self.isConnected,
+                      self.activeTunnelMode == mode else {
+                    return
+                }
+                _ = await self.prepareEnabledRuleSetsForRuntime(mode: mode, proxyPort: proxyPort)
+                do {
+                    try await Task.sleep(for: .seconds(24 * 60 * 60))
+                } catch {
+                    return
+                }
+            }
+        }
+    }
+
+    private func prepareEnabledRuleSetsForRuntime(
+        mode: TunnelMode,
+        proxyPort: Int? = nil
+    ) async -> [String] {
+        var candidates: [RemoteRuleSetCandidate] = []
+        var seenTags = Set<String>()
+        let fm = FileManager.default
+        let ruleSetsDir = mode == .tun
+            ? IPCConstants.daemonRuleSetDir
+            : LocalSystemProxyRunner.rulesetsDirectory
+        let freshnessWindow: TimeInterval = 24 * 60 * 60
+
+        for definition in config.ruleSets where definition.enabled {
+            let tag = definition.tag.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !tag.isEmpty, seenTags.insert(tag).inserted else { continue }
+
+            let localFileName = definition.localFileName?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard localFileName?.isEmpty ?? true else { continue }
+
+            let remoteURL = definition.remoteURL
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let url = URL(string: remoteURL),
+                  let scheme = url.scheme?.lowercased(),
+                  scheme == "http" || scheme == "https",
+                  url.host != nil,
+                  url.pathExtension.lowercased() == "srs",
+                  let fileName = SingBoxConfigCompiler.cachedRemoteRuleSetFileName(
+                      tag: tag,
+                      remoteURL: remoteURL
+                  ) else {
+                continue
+            }
+
+            // Skip re-downloading if a fresh local cache already exists
+            let cachedPath = (ruleSetsDir as NSString).appendingPathComponent(fileName)
+            if let attrs = try? fm.attributesOfItem(atPath: cachedPath),
+               let modDate = attrs[FileAttributeKey.modificationDate] as? Date,
+               Date().timeIntervalSince(modDate) < freshnessWindow,
+               let size = attrs[FileAttributeKey.size] as? Int, size >= 8 {
+                continue
+            }
+
+            candidates.append(
+                RemoteRuleSetCandidate(
+                    index: candidates.count,
+                    tag: tag,
+                    fileName: fileName,
+                    url: url
+                )
+            )
+        }
+
+        guard !candidates.isEmpty, !Task.isCancelled else {
+            return []
+        }
+
+        // Stream and install each rule-set sequentially so peak memory stays bounded
+        // to a single validated file instead of retaining all concurrent buffers.
+        var warnings: [String] = []
+        for candidate in candidates {
+            guard !Task.isCancelled else { break }
+            do {
+                let data = try await downloadRemoteRuleSetPayload(
+                    from: candidate.url,
+                    proxyPort: proxyPort
+                )
+                guard !Task.isCancelled else { break }
+                try await installRemoteRuleSet(
+                    name: candidate.fileName,
+                    data: data,
+                    mode: mode
+                )
+            } catch {
+                guard !Task.isCancelled else { break }
+                warnings.append(
+                    "Rule set '\(candidate.tag)' could not be cached: \(error.localizedDescription)"
+                )
+            }
+        }
+        return warnings
+    }
+
+    private func installRemoteRuleSet(
+        name: String,
+        data: Data,
+        mode: TunnelMode
+    ) async throws {
+        switch mode {
+        case .tun:
+            let request = DaemonRequest.installRuleSet(name: name, data: data)
+            _ = try IPCFraming.encode(request)
+            let response = try await ipcClient.send(request)
+            switch response {
+            case .ok:
+                return
+            case .error(_, let message):
+                throw RuleSetPreparationError.installFailed(message)
+            default:
+                throw IPCClientError.unexpectedResponse
+            }
+
+        case .systemProxy:
+            let directory = URL(
+                fileURLWithPath: LocalSystemProxyRunner.rulesetsDirectory,
+                isDirectory: true
+            )
+            let fileManager = FileManager.default
+            try fileManager.createDirectory(
+                at: directory,
+                withIntermediateDirectories: true
+            )
+            try? fileManager.setAttributes(
+                [.posixPermissions: 0o700],
+                ofItemAtPath: directory.path
+            )
+            let destination = directory.appendingPathComponent(name)
+            try data.write(to: destination, options: [.atomic])
+            try? fileManager.setAttributes(
+                [.posixPermissions: 0o600],
+                ofItemAtPath: destination.path
+            )
+        }
     }
 
     func configureClashClient(port: Int, secret: String) {
@@ -861,12 +1234,24 @@ final class AppViewModel: ObservableObject {
 
     func startStatusPolling() {
         statusPollTask?.cancel()
+        statusPollGeneration &+= 1
+        let generation = statusPollGeneration
         statusPollTask = Task { [weak self] in
             while !Task.isCancelled {
-                guard let self, self.isConnected else { return }
+                guard let self,
+                      self.statusPollGeneration == generation,
+                      self.isConnected else {
+                    return
+                }
                 await self.refreshRuntimeStatus()
+                guard !Task.isCancelled,
+                      self.statusPollGeneration == generation,
+                      self.isConnected else {
+                    return
+                }
+                let intervalSeconds = self.isMainWindowVisible ? 2 : 10
                 do {
-                    try await Task.sleep(for: .seconds(2))
+                    try await Task.sleep(for: .seconds(intervalSeconds))
                 } catch {
                     return
                 }
@@ -877,10 +1262,14 @@ final class AppViewModel: ObservableObject {
     func stopStatusPolling() {
         statusPollTask?.cancel()
         statusPollTask = nil
+        statusPollGeneration &+= 1
     }
 
     func refreshRuntimeStatus() async {
-        refreshUIMemory()
+        let pollGeneration = statusPollGeneration
+        if isMainWindowVisible {
+            refreshUIMemory()
+        }
         guard isConnected, !isReloading, let mode = activeTunnelMode else { return }
         let language = config.settings.effectiveLanguage
 
@@ -888,15 +1277,24 @@ final class AppViewModel: ObservableObject {
         case .tun:
             do {
                 let response = try await ipcClient.send(.status)
-                guard !isReloading else { return }
+                guard isCurrentStatusResponse(
+                    generation: pollGeneration,
+                    mode: mode
+                ) else {
+                    return
+                }
                 switch response {
                 case .ok(let status):
-                    daemonReachable = true
-                    daemonStatus = status
-                    corePhysFootprintBytes = status.corePhysFootprintBytes
-                    if let port = status.clashAPIPort,
-                       let secret = status.clashAPISecret {
-                        configureClashClient(port: port, secret: secret)
+                    if !daemonReachable {
+                        daemonReachable = true
+                    }
+                    if shouldPublishDaemonStatus(status) {
+                        daemonStatus = status
+                        corePhysFootprintBytes = status.corePhysFootprintBytes
+                        if let port = status.clashAPIPort,
+                           let secret = status.clashAPISecret {
+                            configureClashClient(port: port, secret: secret)
+                        }
                     }
                     if !status.isRunning {
                         let message = status.lastError
@@ -915,6 +1313,12 @@ final class AppViewModel: ObservableObject {
                     break
                 }
             } catch {
+                guard isCurrentStatusResponse(
+                    generation: pollGeneration,
+                    mode: mode
+                ) else {
+                    return
+                }
                 daemonReachable = false
                 cleanupRuntimeState()
                 connectionState = .failed(
@@ -941,6 +1345,12 @@ final class AppViewModel: ObservableObject {
                     resetSystemProxy: runner.hasConfiguredSystemProxy,
                     language: language
                 )
+                guard isCurrentStatusResponse(
+                    generation: pollGeneration,
+                    mode: mode
+                ) else {
+                    return
+                }
                 localRunner = nil
                 cleanupRuntimeState()
                 connectionState = .failed(message)
@@ -950,14 +1360,92 @@ final class AppViewModel: ObservableObject {
         }
     }
 
+    private func isCurrentStatusResponse(
+        generation: UInt64,
+        mode: TunnelMode
+    ) -> Bool {
+        !Task.isCancelled
+            && statusPollGeneration == generation
+            && isConnected
+            && activeTunnelMode == mode
+            && !isReloading
+    }
+
+    private func shouldPublishDaemonStatus(_ status: DaemonStatus) -> Bool {
+        guard !isMainWindowVisible, let current = daemonStatus else {
+            return true
+        }
+
+        var currentComparable = current
+        var newComparable = status
+        currentComparable.uptimeSeconds = 0
+        newComparable.uptimeSeconds = 0
+        if currentComparable == newComparable {
+            return false
+        }
+
+        currentComparable.corePhysFootprintBytes = 0
+        newComparable.corePhysFootprintBytes = 0
+        currentComparable.daemonPhysFootprintBytes = 0
+        newComparable.daemonPhysFootprintBytes = 0
+        guard currentComparable == newComparable else {
+            return true
+        }
+
+        let threshold: UInt64 = 256 * 1024
+        return absoluteDifference(
+            current.corePhysFootprintBytes,
+            status.corePhysFootprintBytes
+        ) >= threshold
+            || absoluteDifference(
+                current.daemonPhysFootprintBytes,
+                status.daemonPhysFootprintBytes
+            ) >= threshold
+    }
+
+    private func absoluteDifference(_ lhs: UInt64, _ rhs: UInt64) -> UInt64 {
+        lhs >= rhs ? lhs - rhs : rhs - lhs
+    }
+
+    private func reconcileConnectionsPolling() {
+        let canPollConnections = isConnected
+            && isConnectionsTabActive
+            && isMainWindowVisible
+            && !isConnectionsPaused
+
+        if canPollConnections {
+            if connectionsPollTask == nil {
+                startConnectionsPolling()
+            }
+        } else {
+            stopConnectionsPolling()
+        }
+
+        if canPollConnections, logsExpanded {
+            if logsPollTask == nil {
+                startLogsPolling()
+            }
+        } else {
+            stopLogsPolling()
+        }
+    }
+
     func startConnectionsPolling() {
         connectionsPollTask?.cancel()
-        guard isConnectionsTabActive, isConnected else { return }
+        guard isConnectionsTabActive,
+              isConnected,
+              isMainWindowVisible,
+              !isConnectionsPaused else {
+            connectionsPollTask = nil
+            return
+        }
         connectionsPollTask = Task { [weak self] in
             while !Task.isCancelled {
                 guard let self,
                       self.isConnectionsTabActive,
-                      self.isConnected else {
+                      self.isConnected,
+                      self.isMainWindowVisible,
+                      !self.isConnectionsPaused else {
                     return
                 }
                 await self.refreshConnections()
@@ -971,6 +1459,7 @@ final class AppViewModel: ObservableObject {
     }
 
     func stopConnectionsPolling() {
+        connectionsPollGeneration &+= 1
         connectionsPollTask?.cancel()
         connectionsPollTask = nil
     }
@@ -982,10 +1471,20 @@ final class AppViewModel: ObservableObject {
             uploadTotal = 0
             return
         }
-        guard !isConnectionsPaused else { return }
+        guard isMainWindowVisible, !isConnectionsPaused else { return }
+        let generation = connectionsPollGeneration
+        let expectedSession = sessionGeneration
         do {
             let snapshot = try await client.fetchConnections()
-            guard isConnected, isConnectionsTabActive, !isConnectionsPaused else { return }
+            guard sessionGeneration == expectedSession,
+                  connectionsPollGeneration == generation,
+                  clashClient === client,
+                  isConnected,
+                  isConnectionsTabActive,
+                  isMainWindowVisible,
+                  !isConnectionsPaused else {
+                return
+            }
             let sorted = snapshot.connections.sorted { lhs, rhs in
                 let lStart = lhs.start ?? ""
                 let rStart = rhs.start ?? ""
@@ -1010,12 +1509,22 @@ final class AppViewModel: ObservableObject {
 
     func startLogsPolling() {
         logsPollTask?.cancel()
-        guard isConnectionsTabActive, isConnected else { return }
+        guard isConnectionsTabActive,
+              isConnected,
+              isMainWindowVisible,
+              !isConnectionsPaused,
+              logsExpanded else {
+            logsPollTask = nil
+            return
+        }
         logsPollTask = Task { [weak self] in
             while !Task.isCancelled {
                 guard let self,
                       self.isConnectionsTabActive,
-                      self.isConnected else {
+                      self.isConnected,
+                      self.isMainWindowVisible,
+                      !self.isConnectionsPaused,
+                      self.logsExpanded else {
                     return
                 }
                 await self.refreshRecentLogs()
@@ -1029,6 +1538,7 @@ final class AppViewModel: ObservableObject {
     }
 
     func stopLogsPolling() {
+        logsPollGeneration &+= 1
         logsPollTask?.cancel()
         logsPollTask = nil
     }
@@ -1038,12 +1548,22 @@ final class AppViewModel: ObservableObject {
             recentLogs = []
             return
         }
-        guard !isConnectionsPaused else { return }
+        guard isMainWindowVisible, logsExpanded, !isConnectionsPaused else { return }
+        let generation = logsPollGeneration
+        let expectedSession = sessionGeneration
         switch activeTunnelMode {
         case .tun:
             do {
                 let response = try await ipcClient.send(.recentLogs(limit: 500))
-                guard isConnected, isConnectionsTabActive, !isConnectionsPaused else { return }
+                guard sessionGeneration == expectedSession,
+                      logsPollGeneration == generation,
+                      isConnected,
+                      isConnectionsTabActive,
+                      isMainWindowVisible,
+                      logsExpanded,
+                      !isConnectionsPaused else {
+                    return
+                }
                 if case .logs(let lines) = response {
                     let trimmed = Array(lines.suffix(500))
                     if recentLogs != trimmed {
@@ -1111,7 +1631,18 @@ final class AppViewModel: ObservableObject {
     }
 
     func cleanupRuntimeState() {
-        activeRuntime = nil
+        sessionGeneration &+= 1
+        statusPollGeneration &+= 1
+        connectionsPollGeneration &+= 1
+        logsPollGeneration &+= 1
+        reloadDebounceTask?.cancel()
+        reloadDebounceTask = nil
+        activeReloadTask?.cancel()
+        activeReloadTask = nil
+        ruleSetPrefetchTask?.cancel()
+        ruleSetPrefetchTask = nil
+        pendingReloadAfterCurrent = false
+        setActiveRuntime(nil)
         activeTunnelMode = nil
         clashClient = nil
         activeClashPort = nil
@@ -1125,11 +1656,54 @@ final class AppViewModel: ObservableObject {
         localStatus = LocalSystemProxyRunner.Status()
     }
 
+    func nextPingGeneration(for key: String) -> UInt64 {
+        pingGenerationCounter &+= 1
+        pingGenerationByKey[key] = pingGenerationCounter
+        return pingGenerationCounter
+    }
+
     func clearPingData(for subscriptionID: UUID) {
         let prefix = "\(subscriptionID.uuidString.lowercased())|"
         serverDelays = serverDelays.filter { !$0.key.hasPrefix(prefix) }
         failedPingKeys = failedPingKeys.filter { !$0.hasPrefix(prefix) }
         pingingKeys = pingingKeys.filter { !$0.hasPrefix(prefix) }
+        pingInFlightKeys = pingInFlightKeys.filter { !$0.hasPrefix(prefix) }
+        pingGenerationByKey = pingGenerationByKey.filter { !$0.key.hasPrefix(prefix) }
+    }
+
+    func validPingKeys() -> Set<String> {
+        var validKeys = Set<String>()
+        for subscription in config.subscriptions {
+            for node in subscription.nodes {
+                validKeys.insert(
+                    Self.pingKey(
+                        subscriptionID: subscription.id,
+                        nodeKey: node.nodeKey
+                    )
+                )
+            }
+        }
+        return validKeys
+    }
+
+    func pruneStalePingResults() {
+        let validKeys = validPingKeys()
+
+        if serverDelays.keys.contains(where: { !validKeys.contains($0) }) {
+            serverDelays = serverDelays.filter { validKeys.contains($0.key) }
+        }
+        if !failedPingKeys.isSubset(of: validKeys) {
+            failedPingKeys = failedPingKeys.intersection(validKeys)
+        }
+        if !pingingKeys.isSubset(of: validKeys) {
+            pingingKeys = pingingKeys.intersection(validKeys)
+        }
+        if !pingInFlightKeys.isSubset(of: validKeys) {
+            pingInFlightKeys = pingInFlightKeys.intersection(validKeys)
+        }
+        if pingGenerationByKey.keys.contains(where: { !validKeys.contains($0) }) {
+            pingGenerationByKey = pingGenerationByKey.filter { validKeys.contains($0.key) }
+        }
     }
 
     private func friendlyConnectionError(error: Error, mode: TunnelMode) -> String {
@@ -1154,32 +1728,135 @@ final class AppViewModel: ObservableObject {
         compiled: CompiledSingBoxConfig,
         secret: String
     ) -> CompiledRuntime {
-        var emittedTags = Set<String>()
-        var globalMembers = Set<String>()
-
-        if let root = try? JSONSerialization.jsonObject(with: compiled.jsonData) as? [String: Any] {
-            for key in ["outbounds", "endpoints"] {
-                if let items = root[key] as? [[String: Any]] {
-                    for item in items {
-                        if let tag = item["tag"] as? String {
-                            emittedTags.insert(tag)
-                        }
-                    }
-                }
-            }
-            if let outbounds = root["outbounds"] as? [[String: Any]],
-               let global = outbounds.first(where: { ($0["tag"] as? String) == "global-proxy" }),
-               let members = global["outbounds"] as? [String] {
-                globalMembers = Set(members)
-            }
-        }
-
-        return CompiledRuntime(
-            compiled: compiled,
+        CompiledRuntime(
             secret: secret,
-            emittedOutboundTags: emittedTags,
-            globalProxyMembers: globalMembers
+            outboundTagsByNodeKey: compiled.outboundTagsByNodeKey,
+            subscriptionAutoTags: compiled.subscriptionAutoTags,
+            subscriptionSelectTags: compiled.subscriptionSelectTags,
+            emittedOutboundTags: compiled.emittedOutboundTags,
+            globalProxyMembers: compiled.globalProxyMembers,
+            subscriptionSelectMembers: compiled.subscriptionSelectMembers
         )
+    }
+
+    private func setActiveRuntime(_ runtime: CompiledRuntime?) {
+        activeRuntime = runtime
+        outboundDisplayNamesCache = nil
+    }
+}
+
+private struct RemoteRuleSetCandidate: Sendable {
+    let index: Int
+    let tag: String
+    let fileName: String
+    let url: URL
+}
+
+private final class NoRedirectSessionDelegate: NSObject, URLSessionTaskDelegate, Sendable {
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        // Disallow redirects so prefetch requests cannot escape remoteRuleSetHosts
+        // onto an unrouted direct host.
+        completionHandler(nil)
+    }
+}
+
+private let maxRemoteRuleSetBytes = 2_800_000 // ~3.73 MB Base64 + JSON envelope < 4 MiB IPC frame limit
+
+private func downloadRemoteRuleSetPayload(
+    from url: URL,
+    proxyPort: Int? = nil
+) async throws -> Data {
+    var request = URLRequest(
+        url: url,
+        cachePolicy: .reloadIgnoringLocalCacheData,
+        timeoutInterval: 20
+    )
+    request.setValue("NativeVPN", forHTTPHeaderField: "User-Agent")
+
+    let delegate = NoRedirectSessionDelegate()
+    let cfg = URLSessionConfiguration.ephemeral
+    if let proxyPort, (1...65535).contains(proxyPort) {
+        cfg.connectionProxyDictionary = [
+            kCFNetworkProxiesHTTPEnable as String: true,
+            kCFNetworkProxiesHTTPProxy as String: "127.0.0.1",
+            kCFNetworkProxiesHTTPPort as String: proxyPort,
+            kCFNetworkProxiesHTTPSEnable as String: true,
+            kCFNetworkProxiesHTTPSProxy as String: "127.0.0.1",
+            kCFNetworkProxiesHTTPSPort as String: proxyPort,
+        ]
+    }
+    let session = URLSession(configuration: cfg, delegate: delegate, delegateQueue: nil)
+    defer {
+        session.invalidateAndCancel()
+    }
+
+    let (bytes, response) = try await session.bytes(for: request)
+    guard let httpResponse = response as? HTTPURLResponse else {
+        throw RuleSetPreparationError.invalidResponse
+    }
+    guard (200..<300).contains(httpResponse.statusCode) else {
+        throw RuleSetPreparationError.httpStatus(httpResponse.statusCode)
+    }
+    if httpResponse.expectedContentLength > Int64(maxRemoteRuleSetBytes) {
+        throw RuleSetPreparationError.payloadTooLarge(
+            Int(max(httpResponse.expectedContentLength, 0))
+        )
+    }
+
+    var data = Data()
+    if httpResponse.expectedContentLength > 0 {
+        data.reserveCapacity(min(Int(httpResponse.expectedContentLength), maxRemoteRuleSetBytes))
+    }
+    for try await byte in bytes {
+        if data.count >= maxRemoteRuleSetBytes {
+            throw RuleSetPreparationError.payloadTooLarge(data.count + 1)
+        }
+        data.append(byte)
+    }
+
+    guard data.count >= 8 else {
+        throw RuleSetPreparationError.invalidSRSHeader
+    }
+    // sing-box binary SRS header: "SRS" magic (3 bytes) + version (1...3) + zlib stream header (0x78)
+    guard data[0] == 0x53,
+          data[1] == 0x52,
+          data[2] == 0x53,
+          (1...3).contains(data[3]),
+          data[4] == 0x78 else {
+        throw RuleSetPreparationError.invalidSRSHeader
+    }
+    return data
+}
+
+private enum RuleSetPreparationError: LocalizedError {
+    case invalidResponse
+    case httpStatus(Int)
+    case emptyPayload
+    case payloadTooLarge(Int)
+    case invalidSRSHeader
+    case installFailed(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .invalidResponse:
+            return "server returned a non-HTTP response"
+        case .httpStatus(let code):
+            return "server returned HTTP \(code)"
+        case .emptyPayload:
+            return "downloaded file is empty"
+        case .payloadTooLarge(let bytes):
+            return "downloaded file is too large (\(bytes) bytes)"
+        case .invalidSRSHeader:
+            return "downloaded file does not have an SRS header"
+        case .installFailed(let message):
+            return message.isEmpty ? "rule-set installation failed" : message
+        }
     }
 }
 

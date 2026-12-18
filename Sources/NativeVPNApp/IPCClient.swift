@@ -196,9 +196,132 @@ enum LocalRunnerError: Error, LocalizedError, Sendable {
     }
 }
 
+private final class StderrRingBuffer: @unchecked Sendable {
+    private let queue = DispatchQueue(
+        label: "com.nativevpn.local-runner.stderr"
+    )
+    private let capacity: Int
+    private var partialLine = ""
+    private var activeGeneration: UUID?
+    private var storage: [String?]
+    private var nextWriteIndex = 0
+    private var storedCount = 0
+
+    init(capacity: Int = 500) {
+        self.capacity = max(1, capacity)
+        self.storage = Array(repeating: nil, count: self.capacity)
+    }
+
+    func reset(generation: UUID) {
+        queue.sync {
+            activeGeneration = generation
+            partialLine = ""
+            storage = Array(repeating: nil, count: capacity)
+            nextWriteIndex = 0
+            storedCount = 0
+        }
+    }
+
+    func append(_ data: Data, generation: UUID) {
+        queue.async { [weak self] in
+            guard let self, activeGeneration == generation else {
+                return
+            }
+            let text = String(decoding: data, as: UTF8.self)
+                .replacingOccurrences(of: "\r", with: "")
+            partialLine.append(text)
+
+            while let newlineIndex = partialLine.firstIndex(of: "\n") {
+                let line = String(partialLine[..<newlineIndex])
+                partialLine = String(
+                    partialLine[partialLine.index(after: newlineIndex)...]
+                )
+                appendLine(line)
+            }
+            if partialLine.count > 8192 {
+                appendLine(String(partialLine.prefix(8192)))
+                partialLine = ""
+            }
+        }
+    }
+
+    func finish(generation: UUID) {
+        queue.async { [weak self] in
+            self?.finishLocked(generation: generation)
+        }
+    }
+
+    func finishAndWait(generation: UUID) {
+        queue.sync {
+            finishLocked(generation: generation)
+        }
+    }
+
+    func clear() {
+        queue.sync {
+            activeGeneration = nil
+            partialLine = ""
+            storage = Array(repeating: nil, count: capacity)
+            nextWriteIndex = 0
+            storedCount = 0
+        }
+    }
+
+    func lines(limit: Int) -> [String] {
+        queue.sync {
+            let count = min(max(limit, 0), storedCount)
+            guard count > 0 else {
+                return []
+            }
+            let start = (nextWriteIndex - count + capacity) % capacity
+            var result: [String] = []
+            result.reserveCapacity(count)
+            for offset in 0..<count {
+                if let line = storage[(start + offset) % capacity] {
+                    result.append(line)
+                }
+            }
+            return result
+        }
+    }
+
+    private func finishLocked(generation: UUID) {
+        guard activeGeneration == generation else {
+            return
+        }
+        flushPartialLineLocked()
+        activeGeneration = nil
+    }
+
+    private func flushPartialLineLocked() {
+        guard !partialLine.isEmpty else {
+            return
+        }
+        appendLine(partialLine)
+        partialLine = ""
+    }
+
+    private func appendLine(_ rawLine: String) {
+        let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return
+        }
+        let limited = trimmed.count > 2048
+            ? String(trimmed.prefix(2048))
+            : trimmed
+        storage[nextWriteIndex] = limited
+        nextWriteIndex = (nextWriteIndex + 1) % capacity
+        if storedCount < capacity {
+            storedCount += 1
+        }
+    }
+}
+
 /// Runs sing-box without root for `TunnelMode.systemProxy`.
 @MainActor
 final class LocalSystemProxyRunner {
+    private static let cacheResetThresholdBytes: UInt64 = 16 * 1024 * 1024
+
     struct Status: Equatable, Sendable {
         var isRunning: Bool = false
         var pid: Int32? = nil
@@ -228,13 +351,12 @@ final class LocalSystemProxyRunner {
         applicationSupportDirectory.appendingPathComponent("rulesets", isDirectory: true).path
     }
 
-    private(set) var stderrLines: [String] = []
     private(set) var lastError: String?
     private(set) var systemProxyMessage: String?
 
     private var process: Process?
     private var stderrPipe: Pipe?
-    private var partialLine = ""
+    private let stderrCapture = StderrRingBuffer(capacity: 500)
     private var generation = UUID()
     private var currentMixedProxyPort: Int?
     private var configuredProxyServices: [String] = []
@@ -290,6 +412,7 @@ final class LocalSystemProxyRunner {
             lastError = LocalRunnerError.binaryNotFound.message(language: language)
             throw LocalRunnerError.binaryNotFound
         }
+        Self.removeOversizedCacheIfNeeded()
 
         let fileManager = FileManager.default
         let supportDirectory = Self.applicationSupportDirectory
@@ -329,9 +452,13 @@ final class LocalSystemProxyRunner {
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = FileHandle.nullDevice
 
+        let clampedMemoryLimitMB = CoreMemoryPolicy.clampedMemoryLimitMB(
+            memoryLimitMB
+        )
+        let clampedGOGC = CoreMemoryPolicy.clampedGOGC(gogc)
         var environment = ProcessInfo.processInfo.environment
-        environment["GOMEMLIMIT"] = "\(max(1, memoryLimitMB))MiB"
-        environment["GOGC"] = "\(max(1, gogc))"
+        environment["GOMEMLIMIT"] = "\(CoreMemoryPolicy.softGoMemoryLimitMiB(for: clampedMemoryLimitMB))MiB"
+        environment["GOGC"] = "\(clampedGOGC)"
         process.environment = environment
 
         let pipe = Pipe()
@@ -341,8 +468,7 @@ final class LocalSystemProxyRunner {
         generation = runGeneration
         lastError = nil
         systemProxyMessage = nil
-        stderrLines.removeAll(keepingCapacity: false)
-        partialLine = ""
+        stderrCapture.reset(generation: runGeneration)
         currentMixedProxyPort = mixedProxyPort
 
         process.terminationHandler = { [weak self] terminatedProcess in
@@ -365,21 +491,21 @@ final class LocalSystemProxyRunner {
         self.stderrPipe = pipe
 
         let readHandle = pipe.fileHandleForReading
-        readHandle.readabilityHandler = { [weak self] handle in
+        let capture = stderrCapture
+        readHandle.readabilityHandler = { [capture, runGeneration] handle in
             let data = handle.availableData
             if data.isEmpty {
                 handle.readabilityHandler = nil
+                capture.finish(generation: runGeneration)
                 return
             }
-            Task { @MainActor [weak self] in
-                self?.appendStderr(data, generation: runGeneration)
-            }
+            capture.append(data, generation: runGeneration)
         }
 
         // Verify sing-box did not immediately crash on startup (e.g. bad config/port conflict).
         try? await Task.sleep(nanoseconds: 250_000_000)
         if !process.isRunning {
-            let tail = stderrLines.suffix(6).joined(separator: "\n")
+            let tail = stderrCapture.lines(limit: 6).joined(separator: "\n")
             let detail = tail.isEmpty
                 ? L10n.format(
                     "local.exit_code",
@@ -403,6 +529,18 @@ final class LocalSystemProxyRunner {
         }
 
         return status()
+    }
+
+    private static func removeOversizedCacheIfNeeded() {
+        let path = cacheFilePath
+        guard let attributes = try? FileManager.default.attributesOfItem(
+            atPath: path
+        ),
+        let fileSize = attributes[.size] as? NSNumber,
+        fileSize.uint64Value > cacheResetThresholdBytes else {
+            return
+        }
+        try? FileManager.default.removeItem(atPath: path)
     }
 
     func reload(
@@ -429,8 +567,7 @@ final class LocalSystemProxyRunner {
     ) async {
         await stopProcessOnly()
         interfaceLanguage = language
-        stderrLines.removeAll(keepingCapacity: false)
-        partialLine = ""
+        stderrCapture.clear()
         currentMixedProxyPort = nil
         if resetSystemProxy, !configuredProxyServices.isEmpty {
             let message = await SystemProxyConfigurator.disable(
@@ -488,12 +625,13 @@ final class LocalSystemProxyRunner {
 
     func recentLogs(limit: Int = 500) -> [String] {
         let cappedLimit = max(1, min(limit, 500))
-        return Array(stderrLines.suffix(cappedLimit))
+        return stderrCapture.lines(limit: cappedLimit)
     }
 
     private func stopProcessOnly() async {
+        let stoppedGeneration = generation
         generation = UUID()
-        flushPartialLine()
+        stderrCapture.finishAndWait(generation: stoppedGeneration)
         let activeProcess = process
         let activePipe = stderrPipe
         process = nil
@@ -517,15 +655,16 @@ final class LocalSystemProxyRunner {
 
     private func handleTermination(generation terminatedGeneration: UUID, code: Int32) {
         guard terminatedGeneration == generation else { return }
-        flushPartialLine()
+        stderrCapture.finishAndWait(generation: terminatedGeneration)
         process = nil
         stderrPipe = nil
         currentMixedProxyPort = nil
         if lastError == nil {
-            let diagnostic = stderrLines.last(where: { line in
+            let lines = stderrCapture.lines(limit: 500)
+            let diagnostic = lines.last(where: { line in
                 let upper = line.uppercased()
                 return upper.contains("FATAL") || upper.contains("ERROR")
-            }) ?? stderrLines.last
+            }) ?? lines.last
             if let diagnostic {
                 lastError = "sing-box: \(diagnostic)"
             } else {
@@ -535,38 +674,6 @@ final class LocalSystemProxyRunner {
                     String(code)
                 )
             }
-        }
-    }
-
-    private func appendStderr(_ data: Data, generation dataGeneration: UUID) {
-        guard dataGeneration == generation else { return }
-        let text = String(decoding: data, as: UTF8.self).replacingOccurrences(of: "\r", with: "")
-        partialLine.append(text)
-
-        while let newlineIndex = partialLine.firstIndex(of: "\n") {
-            let line = String(partialLine[..<newlineIndex])
-            partialLine = String(partialLine[partialLine.index(after: newlineIndex)...])
-            appendLine(line)
-        }
-        if partialLine.count > 8192 {
-            appendLine(String(partialLine.prefix(8192)))
-            partialLine = ""
-        }
-    }
-
-    private func flushPartialLine() {
-        guard !partialLine.isEmpty else { return }
-        appendLine(partialLine)
-        partialLine = ""
-    }
-
-    private func appendLine(_ rawLine: String) {
-        let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        let limited = trimmed.count > 2048 ? String(trimmed.prefix(2048)) : trimmed
-        stderrLines.append(limited)
-        if stderrLines.count > 500 {
-            stderrLines.removeFirst(stderrLines.count - 500)
         }
     }
 }

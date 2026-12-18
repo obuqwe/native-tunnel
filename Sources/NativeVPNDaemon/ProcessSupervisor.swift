@@ -149,12 +149,52 @@ private final class ConnectionCloseOutcome: @unchecked Sendable {
     }
 }
 
+private struct LogRingBuffer {
+    private let capacity: Int
+    private var storage: [String] = []
+    private var startIndex = 0
+
+    init(capacity: Int) {
+        self.capacity = max(1, capacity)
+        self.storage.reserveCapacity(self.capacity)
+    }
+
+    mutating func append(_ line: String) {
+        if storage.count < capacity {
+            storage.append(line)
+        } else {
+            storage[startIndex] = line
+            startIndex = (startIndex + 1) % capacity
+        }
+    }
+
+    mutating func removeAll() {
+        storage.removeAll(keepingCapacity: false)
+        startIndex = 0
+    }
+
+    func suffix(_ limit: Int) -> [String] {
+        let requested = min(max(limit, 0), storage.count)
+        guard requested > 0 else {
+            return []
+        }
+        if storage.count < capacity {
+            return Array(storage.suffix(requested))
+        }
+        let first = (startIndex + storage.count - requested) % storage.count
+        return (0..<requested).map { offset in
+            storage[(first + offset) % storage.count]
+        }
+    }
+}
+
 /// Supervises the privileged `sing-box` child process and all configuration,
 /// logging, crash-recovery, and rule-set operations.
 final class ProcessSupervisor: @unchecked Sendable {
     private static let logCapacity = 500
     private static let maxLogLineBytes = 2048
     private static let maxRuleSetBytes = 4 * 1024 * 1024
+    private static let cacheResetThresholdBytes: UInt64 = 16 * 1024 * 1024
     private static let defaultClashAPIPort = 19090
     private static let maxAutomaticRestarts = 3
 
@@ -178,6 +218,7 @@ final class ProcessSupervisor: @unchecked Sendable {
 
     // All mutable properties below are protected by stateLock.
     private var currentChild: SpawnedChild?
+    private var acceptedLogChildID: UInt64?
     private var nextChildID: UInt64 = 0
     private var isRunning = false
     private var desiredRunning = false
@@ -189,8 +230,11 @@ final class ProcessSupervisor: @unchecked Sendable {
     private var lastError: String?
     private var singBoxVersion: String?
     private var memoryLimitMB = 96
-    private var gogc = 100
-    private var recentLogLines: [String] = []
+    private var gogc = 50
+    private var reportedMemoryWarningGeneration: UInt64?
+    private var recentLogLines = LogRingBuffer(
+        capacity: ProcessSupervisor.logCapacity
+    )
 
     init(
         singBoxPath: String,
@@ -282,6 +326,9 @@ final class ProcessSupervisor: @unchecked Sendable {
         stateLock.unlock()
 
         appendDaemonLog("stopped")
+        stateLock.lock()
+        recentLogLines.removeAll()
+        stateLock.unlock()
         return status()
     }
 
@@ -294,12 +341,34 @@ final class ProcessSupervisor: @unchecked Sendable {
         let secret = sessionActive ? clashAPISecret : nil
         let error = lastError
         let version = singBoxVersion
+        let sessionGeneration = generation
+        let configuredMemoryLimitMB = memoryLimitMB
         stateLock.unlock()
 
         let coreFootprint = corePID.map {
             MemoryMetrics.processPhysFootprintBytes(pid: $0)
         } ?? 0
         let daemonFootprint = MemoryMetrics.currentProcessPhysFootprintBytes()
+        let memoryLimitBytes = UInt64(configuredMemoryLimitMB) * 1024 * 1024
+        let memoryWarningThreshold = memoryLimitBytes + (memoryLimitBytes / 4)
+        if coreFootprint > memoryWarningThreshold {
+            stateLock.lock()
+            let shouldWarn = reportedMemoryWarningGeneration != sessionGeneration
+            if shouldWarn {
+                reportedMemoryWarningGeneration = sessionGeneration
+            }
+            stateLock.unlock()
+            if shouldWarn {
+                let coreMiB = Double(coreFootprint) / Double(1024 * 1024)
+                appendDaemonLog(
+                    String(
+                        format: "warning: sing-box phys_footprint %.1f MiB exceeds 125%% of configured memory limit %d MiB",
+                        coreMiB,
+                        configuredMemoryLimitMB
+                    )
+                )
+            }
+        }
         let uptime = max(
             0,
             ProcessInfo.processInfo.systemUptime - daemonStartUptime
@@ -327,7 +396,7 @@ final class ProcessSupervisor: @unchecked Sendable {
         }
         stateLock.lock()
         defer { stateLock.unlock() }
-        return Array(recentLogLines.suffix(requested))
+        return recentLogLines.suffix(requested)
     }
 
     @discardableResult
@@ -433,87 +502,93 @@ final class ProcessSupervisor: @unchecked Sendable {
     }
 
     private func prepareSession(_ payload: StartPayload) throws -> PreparedSession {
-        let rawRoot = Self.jsonRoot(from: payload.configJSON)
+        try autoreleasepool {
+            let rawRoot = Self.jsonRoot(from: payload.configJSON)
 
-        let configuredPort = Self.configuredClashAPIPort(in: rawRoot)
-        let clashPort: Int
-        if let configuredPort, (1024...65535).contains(configuredPort) {
-            clashPort = configuredPort
-        } else {
-            if let configuredPort {
-                appendDaemonLog(
-                    "configured Clash API port \(configuredPort) is outside 1024...65535; using \(Self.defaultClashAPIPort)"
-                )
+            let configuredPort = Self.configuredClashAPIPort(in: rawRoot)
+            let clashPort: Int
+            if let configuredPort, (1024...65535).contains(configuredPort) {
+                clashPort = configuredPort
+            } else {
+                if let configuredPort {
+                    appendDaemonLog(
+                        "configured Clash API port \(configuredPort) is outside 1024...65535; using \(Self.defaultClashAPIPort)"
+                    )
+                }
+                clashPort = Self.defaultClashAPIPort
             }
-            clashPort = Self.defaultClashAPIPort
-        }
 
-        let systemProxyPort = try Self.resolveSystemProxyPort(
-            payload: payload,
-            rawRoot: rawRoot
-        )
-        let secret = try Self.generateClashAPISecret()
-
-        let sanitized = try ConfigSanitizer.sanitize(
-            payload.configJSON,
-            enforcedPort: clashPort,
-            enforcedSecret: secret,
-            enforcedCachePath: runDir + "/cache.db",
-            allowedRuleSetDirectory: ruleSetsDir
-        )
-
-        let sanitizedRoot = Self.jsonRoot(from: sanitized)
-        let tunMode = Self.detectTUNMode(in: sanitizedRoot)
-        let memoryLimit = min(max(payload.memoryLimitMB, 32), 512)
-        let gogc = min(max(payload.gogc, 20), 400)
-
-        let temporaryPath = try SecureFileIO.createTemporaryFile(
-            in: runDir,
-            prefix: "active.json.check",
-            data: sanitized,
-            mode: 0o600
-        )
-
-        let checkResult = CommandRunner.run(
-            executable: singBoxPath,
-            arguments: ["check", "-c", temporaryPath],
-            timeout: 15
-        )
-        guard checkResult.succeeded else {
-            try? SecureFileIO.removeIfExists(temporaryPath)
-            let output = checkResult.output
-                .replacingOccurrences(of: "\n", with: " ")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            let clipped = String(output.prefix(2000))
-            let detail = clipped.isEmpty
-                ? checkResult.diagnosticDescription
-                : "\(checkResult.diagnosticDescription): \(clipped)"
-            throw ProcessSupervisorError.configValidationFailed(detail)
-        }
-
-        do {
-            try SecureFileIO.atomicReplace(
-                temporaryPath: temporaryPath,
-                destination: activeConfigPath
+            let secret = try Self.generateClashAPISecret()
+            let sanitized = try ConfigSanitizer.sanitize(
+                payload.configJSON,
+                enforcedPort: clashPort,
+                enforcedSecret: secret,
+                enforcedCachePath: runDir + "/cache.db",
+                allowedRuleSetDirectory: ruleSetsDir
             )
-        } catch {
-            try? SecureFileIO.removeIfExists(temporaryPath)
-            throw error
-        }
 
-        if !checkResult.output.isEmpty {
-            appendDaemonLog("sing-box check completed with diagnostics")
-        }
+            let metadata = sanitized.metadata
+            let systemProxyPort = try Self.resolveSystemProxyPort(
+                payload: payload,
+                mixedInboundPort: metadata.mixedProxyPort
+            )
+            let memoryLimit = CoreMemoryPolicy.clampedMemoryLimitMB(
+                payload.memoryLimitMB
+            )
+            let gogc = CoreMemoryPolicy.clampedGOGC(payload.gogc)
 
-        return PreparedSession(
-            clashAPIPort: clashPort,
-            clashAPISecret: secret,
-            tunMode: tunMode,
-            enableSystemProxy: payload.enableSystemProxy,
-            systemProxyPort: systemProxyPort,
-            memoryLimitMB: memoryLimit,
-            gogc: gogc
-        )
+            let temporaryPath = try SecureFileIO.createTemporaryFile(
+                in: runDir,
+                prefix: "active.json.check",
+                data: sanitized.data,
+                mode: 0o600
+            )
+
+            var checkEnvironment = ProcessInfo.processInfo.environment
+            checkEnvironment["GOMEMLIMIT"] = "48MiB"
+            checkEnvironment["GOGC"] = "50"
+            let checkResult = CommandRunner.run(
+                executable: singBoxPath,
+                arguments: ["check", "-c", temporaryPath],
+                environment: checkEnvironment,
+                timeout: 15
+            )
+            guard checkResult.succeeded else {
+                try? SecureFileIO.removeIfExists(temporaryPath)
+                let output = checkResult.output
+                    .replacingOccurrences(of: "\n", with: " ")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                let clipped = String(output.prefix(2000))
+                let detail = clipped.isEmpty
+                    ? checkResult.diagnosticDescription
+                    : "\(checkResult.diagnosticDescription): \(clipped)"
+                throw ProcessSupervisorError.configValidationFailed(detail)
+            }
+
+            do {
+                try SecureFileIO.atomicReplace(
+                    temporaryPath: temporaryPath,
+                    destination: activeConfigPath
+                )
+            } catch {
+                try? SecureFileIO.removeIfExists(temporaryPath)
+                throw error
+            }
+
+            if !checkResult.output.isEmpty {
+                appendDaemonLog("sing-box check completed with diagnostics")
+            }
+
+            return PreparedSession(
+                clashAPIPort: metadata.clashAPIPort,
+                clashAPISecret: secret,
+                tunMode: metadata.hasTUN,
+                enableSystemProxy: payload.enableSystemProxy,
+                systemProxyPort: systemProxyPort,
+                memoryLimitMB: memoryLimit,
+                gogc: gogc
+            )
+        }
     }
 
     private func replaceSessionLocked(
@@ -592,6 +667,7 @@ final class ProcessSupervisor: @unchecked Sendable {
         let port = clashAPIPort
         stateLock.unlock()
 
+        removeOversizedCacheIfNeeded()
         let child = try spawnChild(
             memoryLimitMB: memoryLimit,
             gogc: gogcValue
@@ -604,6 +680,7 @@ final class ProcessSupervisor: @unchecked Sendable {
             throw ProcessSupervisorError.sessionCancelled
         }
         currentChild = child
+        acceptedLogChildID = child.id
         isRunning = true
         lastError = nil
         stateLock.unlock()
@@ -612,6 +689,28 @@ final class ProcessSupervisor: @unchecked Sendable {
         appendDaemonLog(
             "started sing-box pid=\(child.pid) clash_api_port=\(port ?? 0)"
         )
+    }
+
+    private func removeOversizedCacheIfNeeded() {
+        let cachePath = runDir + "/cache.db"
+        guard let attributes = try? FileManager.default.attributesOfItem(
+            atPath: cachePath
+        ),
+        let fileSize = attributes[.size] as? NSNumber,
+        fileSize.uint64Value > Self.cacheResetThresholdBytes else {
+            return
+        }
+
+        do {
+            try FileManager.default.removeItem(atPath: cachePath)
+            appendDaemonLog(
+                "removed oversized cache.db (\(fileSize.uint64Value) bytes)"
+            )
+        } catch {
+            appendDaemonLog(
+                "warning: failed to remove oversized cache.db: \(error.localizedDescription)"
+            )
+        }
     }
 
     private func spawnChild(
@@ -668,8 +767,8 @@ final class ProcessSupervisor: @unchecked Sendable {
         CommandRunner.configureSpawnAttributes(&attributes)
 
         var environment = ProcessInfo.processInfo.environment
-        environment["GOMEMLIMIT"] = "\(memoryLimitMB)MiB"
-        environment["GOGC"] = "\(gogc)"
+        environment["GOMEMLIMIT"] = "\(CoreMemoryPolicy.softGoMemoryLimitMiB(for: memoryLimitMB))MiB"
+        environment["GOGC"] = "\(CoreMemoryPolicy.clampedGOGC(gogc))"
         let environmentStrings = environment
             .map { "\($0.key)=\($0.value)" }
             .sorted()
@@ -679,6 +778,7 @@ final class ProcessSupervisor: @unchecked Sendable {
             "run",
             "-c",
             activeConfigPath,
+            "--disable-color",
         ]
 
         stateLock.lock()
@@ -745,13 +845,14 @@ final class ProcessSupervisor: @unchecked Sendable {
         }
 
         let readFD = child.logReadFD
+        let childID = child.id
         childIOQueue.async { [weak self] in
             guard let self else {
                 Darwin.close(readFD)
                 return
             }
             Self.captureLogs(fd: readFD) { line in
-                self.appendLog(line)
+                self.appendLogIfCurrent(line, childID: childID)
             }
         }
     }
@@ -797,22 +898,29 @@ final class ProcessSupervisor: @unchecked Sendable {
         }
 
         while true {
-            let count = chunk.withUnsafeMutableBytes { rawBuffer in
-                Darwin.read(fd, rawBuffer.baseAddress, rawBuffer.count)
-            }
-            if count > 0 {
-                for byte in chunk[0..<count] {
-                    if byte == 0x0A {
-                        flushPending()
-                    } else if byte != 0x0D {
-                        if pending.count < maxLogLineBytes {
-                            pending.append(byte)
-                        } else {
-                            truncated = true
+            let count: Int = autoreleasepool {
+                let count = chunk.withUnsafeMutableBytes { rawBuffer in
+                    Darwin.read(fd, rawBuffer.baseAddress, rawBuffer.count)
+                }
+                if count > 0 {
+                    for byte in chunk[0..<count] {
+                        if byte == 0x0A {
+                            flushPending()
+                        } else if byte != 0x0D {
+                            if pending.count < maxLogLineBytes {
+                                pending.append(byte)
+                            } else {
+                                truncated = true
+                            }
                         }
                     }
                 }
-            } else if count == 0 {
+                return count
+            }
+            if count > 0 {
+                continue
+            }
+            if count == 0 {
                 break
             } else if errno == EINTR {
                 continue
@@ -820,7 +928,9 @@ final class ProcessSupervisor: @unchecked Sendable {
                 break
             }
         }
-        flushPending()
+        autoreleasepool {
+            flushPending()
+        }
     }
 
     private func handleChildExit(
@@ -1117,10 +1227,16 @@ final class ProcessSupervisor: @unchecked Sendable {
         }
         stateLock.lock()
         recentLogLines.append(normalized)
-        if recentLogLines.count > Self.logCapacity {
-            recentLogLines.removeFirst(
-                recentLogLines.count - Self.logCapacity
-            )
+        stateLock.unlock()
+    }
+
+    private func appendLogIfCurrent(_ rawLine: String, childID: UInt64) {
+        guard let normalized = Self.normalizeLogLine(rawLine) else {
+            return
+        }
+        stateLock.lock()
+        if currentChild?.id == childID || acceptedLogChildID == childID {
+            recentLogLines.append(normalized)
         }
         stateLock.unlock()
     }
@@ -1214,7 +1330,7 @@ final class ProcessSupervisor: @unchecked Sendable {
 
     private static func resolveSystemProxyPort(
         payload: StartPayload,
-        rawRoot: [String: Any]?
+        mixedInboundPort: Int?
     ) throws -> Int? {
         guard payload.enableSystemProxy else {
             return nil
@@ -1225,48 +1341,7 @@ final class ProcessSupervisor: @unchecked Sendable {
             }
             return requested
         }
-        return mixedInboundPort(in: rawRoot) ?? 2080
-    }
-
-    private static func mixedInboundPort(
-        in root: [String: Any]?
-    ) -> Int? {
-        guard let inbounds = root?["inbounds"] as? [[String: Any]] else {
-            return nil
-        }
-        for inbound in inbounds {
-            let type = (inbound["type"] as? String)?
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-                .lowercased()
-            guard type == "mixed" else {
-                continue
-            }
-            if let port = inbound["listen_port"] as? Int,
-               (1...65535).contains(port) {
-                return port
-            }
-            if let number = inbound["listen_port"] as? NSNumber {
-                let port = number.intValue
-                if (1...65535).contains(port) {
-                    return port
-                }
-            }
-        }
-        return nil
-    }
-
-    private static func detectTUNMode(
-        in root: [String: Any]?
-    ) -> Bool {
-        guard let inbounds = root?["inbounds"] as? [[String: Any]] else {
-            return false
-        }
-        return inbounds.contains { inbound in
-            let type = (inbound["type"] as? String)?
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-                .lowercased()
-            return type == "tun"
-        }
+        return mixedInboundPort ?? 2080
     }
 
     private static func generateClashAPISecret() throws -> String {

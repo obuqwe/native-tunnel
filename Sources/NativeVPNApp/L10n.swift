@@ -1489,6 +1489,18 @@ enum L10n {
             zhHans: "已在规则中",
             fa: "در قوانین"
         ),
+        "rules.ruleset_ram_badge": Translation(
+            en: "RAM +15–25 MB",
+            ru: "RAM +15–25 МБ",
+            zhHans: "内存 +15–25 MB",
+            fa: "RAM +۱۵–۲۵ مگابایت"
+        ),
+        "rules.ruleset_ram_warning": Translation(
+            en: "geosite-ads (category-ads-all) can increase sing-box memory usage by about 15–25 MB.",
+            ru: "geosite-ads (category-ads-all) может повысить расход RAM sing-box примерно на 15–25 МБ.",
+            zhHans: "geosite-ads（category-ads-all）可能使 sing-box 内存占用增加约 15–25 MB。",
+            fa: "geosite-ads (category-ads-all) می‌تواند مصرف حافظهٔ sing-box را حدود ۱۵ تا ۲۵ مگابایت افزایش دهد."
+        ),
         "rules.edit_ruleset_help": Translation(
             en: "Edit Rule-Set",
             ru: "Редактировать Rule-Set",
@@ -3158,6 +3170,127 @@ enum L10n {
             ru: "Не удалось сбросить системный прокси: %@",
             zhHans: "无法重置系统代理：%@",
             fa: "بازنشانی پروکسی سیستم ناموفق بود: %@"
+        ),
+        // MARK: External Import
+        "import.external.menu_title": Translation(
+            en: "Import from Other Apps…",
+            ru: "Импорт из других приложений…",
+            zhHans: "从其他应用导入…",
+            fa: "وارد کردن از برنامه‌های دیگر…"
+        ),
+        "import.external.title": Translation(
+            en: "Import from Other Apps & Configs",
+            ru: "Импорт из других приложений и конфигов",
+            zhHans: "从其他应用和配置导入",
+            fa: "وارد کردن از برنامه‌ها و تنظیمات دیگر"
+        ),
+        "import.external.subtitle": Translation(
+            en: "Scan installed macOS VPN clients (Shadowrocket, v2RayTun, V2Box, Clash Verge, ClashX, Mihomo Party, FlClash, Hiddify, v2rayN, Nekoray, sing-box) or choose any YAML / JSON / .conf file or folder.",
+            ru: "Сканирует установленные VPN-клиенты на Mac (Shadowrocket, v2RayTun, V2Box, Clash Verge, ClashX, Mihomo Party, FlClash, Hiddify, v2rayN, Nekoray, sing-box) или любой файл / папку YAML, JSON, .conf.",
+            zhHans: "扫描已安装的 macOS VPN 客户端（Shadowrocket、v2RayTun、V2Box、Clash Verge、ClashX、Mihomo Party、FlClash、Hiddify、v2rayN、Nekoray、sing-box），或选择任意 YAML / JSON / .conf 文件或文件夹。",
+            fa: "کلاینت‌های VPN نصب‌شده روی مک (Shadowrocket، v2RayTun، V2Box، Clash Verge، ClashX، Mihomo Party، FlClash، Hiddify، v2rayN، Nekoray، sing-box) یا هر فایل/پوشهٔ YAML، JSON، .conf را اسکن می‌کند."
+        ),
+        "import.external.rescan": Translation(
+            en: "Rescan",
+            ru: "Пересканировать",
+            zhHans: "重新扫描",
+            fa: "اسکن مجدد"
+        ),
+        "import.external.choose_file": Translation(
+            en: "Choose File or Folder…",
+            ru: "Выбрать файл или папку…",
+            zhHans: "选择文件或文件夹…",
+            fa: "انتخاب فایل یا پوشه…"
+        ),
+        "import.external.scanning": Translation(
+            en: "Scanning installed apps…",
+            ru: "Сканирование установленных приложений…",
+            zhHans: "正在扫描已安装的应用…",
+            fa: "در حال اسکن برنامه‌های نصب‌شده…"
+        ),
+        "import.external.empty_title": Translation(
+            en: "No external VPN configs found automatically",
+            ru: "Конфиги других VPN-приложений не найдены автоматически",
+            zhHans: "未自动检测到其他 VPN 应用配置",
+            fa: "تنظیمات برنامهٔ VPN دیگری به‌صورت خودکار پیدا نشد"
+        ),
+        "import.external.empty_description": Translation(
+            en: "Use \"Choose File or Folder…\" to import a Clash YAML, sing-box / Xray JSON, Shadowrocket / Surge .conf, WireGuard .conf, or URI list.",
+            ru: "Нажмите «Выбрать файл или папку…», чтобы импортировать Clash YAML, sing-box / Xray JSON, Shadowrocket / Surge .conf, WireGuard .conf или список ссылок.",
+            zhHans: "点击“选择文件或文件夹…”以导入 Clash YAML、sing-box / Xray JSON、Shadowrocket / Surge .conf、WireGuard .conf 或节点链接列表。",
+            fa: "برای وارد کردن Clash YAML، sing-box / Xray JSON، Shadowrocket / Surge .conf، WireGuard .conf یا فهرست لینک‌ها، «انتخاب فایل یا پوشه…» را بزنید."
+        ),
+        "import.external.section.subscriptions": Translation(
+            en: "Subscriptions",
+            ru: "Подписки",
+            zhHans: "订阅",
+            fa: "اشتراک‌ها"
+        ),
+        "import.external.section.nodes": Translation(
+            en: "Servers",
+            ru: "Серверы",
+            zhHans: "服务器",
+            fa: "سرورها"
+        ),
+        "import.external.section.host_rules": Translation(
+            en: "Domain & IP Rules",
+            ru: "Правила доменов и IP",
+            zhHans: "域名与 IP 规则",
+            fa: "قوانین دامنه و IP"
+        ),
+        "import.external.section.app_rules": Translation(
+            en: "App & Process Rules",
+            ru: "Правила приложений и процессов",
+            zhHans: "应用与进程规则",
+            fa: "قوانین برنامه‌ها و پردازش‌ها"
+        ),
+        "import.external.select_all": Translation(
+            en: "Select All",
+            ru: "Выбрать всё",
+            zhHans: "全选",
+            fa: "انتخاب همه"
+        ),
+        "import.external.deselect_all": Translation(
+            en: "Deselect All",
+            ru: "Снять всё",
+            zhHans: "取消全选",
+            fa: "لغو انتخاب همه"
+        ),
+        "import.external.apply_button": Translation(
+            en: "Import (%@)",
+            ru: "Импортировать (%@)",
+            zhHans: "导入（%@）",
+            fa: "وارد کردن (%@)"
+        ),
+        "import.external.summary": Translation(
+            en: "Imported: %1$@ subs, %2$@ servers, %3$@ host rules, %4$@ app rules",
+            ru: "Импортировано: %1$@ подписок, %2$@ серверов, %3$@ правил доменов, %4$@ правил приложений",
+            zhHans: "已导入：%1$@ 个订阅、%2$@ 个服务器、%3$@ 条域名规则、%4$@ 条应用规则",
+            fa: "وارد شد: %1$@ اشتراک، %2$@ سرور، %3$@ قانون دامنه، %4$@ قانون برنامه"
+        ),
+        "import.external.nothing_added": Translation(
+            en: "All selected items already exist in Native.",
+            ru: "Все выбранные элементы уже есть в Native.",
+            zhHans: "所有选中项已存在于 Native 中。",
+            fa: "همهٔ موارد انتخاب‌شده از قبل در Native وجود دارند."
+        ),
+        "rules.compact": Translation(
+            en: "Group Rules",
+            ru: "Сгруппировать",
+            zhHans: "合并规则",
+            fa: "گروه‌بندی قوانین"
+        ),
+        "rules.compact_help": Translation(
+            en: "Merge rules of the same type and route target into compact rule folders to save RAM",
+            ru: "Объединить однотипные правила с одинаковым маршрутом в компактные папки для экономии RAM",
+            zhHans: "将相同类型与路由目标的规则合并为紧凑规则组以节省内存",
+            fa: "قوانین هم‌نوع با مسیر یکسان را در پوشه‌های فشرده ادغام می‌کند تا مصرف رم کاهش یابد"
+        ),
+        "status.rules_compacted": Translation(
+            en: "Grouped %1$@ rules into %2$@",
+            ru: "Правила сгруппированы: %1$@ → %2$@",
+            zhHans: "已将 %1$@ 条规则合并为 %2$@ 条",
+            fa: "%1$@ قانون در %2$@ پوشه گروه‌بندی شد"
         ),
     ]
 

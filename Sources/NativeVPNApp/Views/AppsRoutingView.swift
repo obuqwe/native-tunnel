@@ -149,9 +149,6 @@ struct AppsRoutingView: View {
         .onChange(of: isAppCreationSheetPresented) { _, presented in
             viewModel.setAppCreationSheetPresented(presented)
         }
-        .task(id: language) {
-            await discovery.refresh(language: language)
-        }
         .sheet(isPresented: $showingAppPicker) {
             InstalledAppPickerSheet(discovery: discovery)
                 .environmentObject(viewModel)
@@ -196,6 +193,7 @@ private struct AppRuleRow: View {
 
     @State private var domainsText = ""
     @State private var extraPathsExpanded = true
+    @FocusState private var isDomainsFocused: Bool
 
     private var language: AppLanguage {
         viewModel.language
@@ -277,6 +275,7 @@ private struct AppRuleRow: View {
                             ),
                             text: $domainsText
                         )
+                        .focused($isDomainsFocused)
                         .textFieldStyle(.roundedBorder)
                         .controlSize(.small)
                         .frame(maxWidth: 340)
@@ -322,16 +321,26 @@ private struct AppRuleRow: View {
             }
             .onChange(of: rule.domainSuffixes) { _, newValue in
                 if parseDomains(domainsText) != newValue {
+                    viewModel.pendingAppRuleDomainsTasks.removeValue(forKey: ruleID)?.cancel()
+                    viewModel.pendingAppRuleDomains.removeValue(forKey: ruleID)
                     domainsText = newValue.joined(separator: ", ")
                 }
             }
             .onChange(of: domainsText) { _, newValue in
-                let parsed = parseDomains(newValue)
-                if parsed != rule.domainSuffixes {
-                    viewModel.mutateAppRule(id: ruleID) { appRule in
-                        appRule.domainSuffixes = parsed
-                    }
+                guard parseDomains(newValue) != rule.domainSuffixes else {
+                    viewModel.pendingAppRuleDomainsTasks.removeValue(forKey: ruleID)?.cancel()
+                    viewModel.pendingAppRuleDomains.removeValue(forKey: ruleID)
+                    return
                 }
+                scheduleDomainsSave(newValue)
+            }
+            .onChange(of: isDomainsFocused) { _, focused in
+                if !focused {
+                    commitDomainsNow(domainsText)
+                }
+            }
+            .onDisappear {
+                commitDomainsNow(domainsText)
             }
         }
     }
@@ -480,6 +489,15 @@ private struct AppRuleRow: View {
             return L10n.systemAppPresetName(preset, language)
         }
         return rule.displayName
+    }
+
+    private func scheduleDomainsSave(_ raw: String) {
+        viewModel.scheduleAppRuleDomainsUpdate(ruleID: ruleID, domains: parseDomains(raw))
+    }
+
+    private func commitDomainsNow(_ raw: String) {
+        viewModel.scheduleAppRuleDomainsUpdate(ruleID: ruleID, domains: parseDomains(raw))
+        viewModel.commitPendingAppRuleDomains(ruleID: ruleID, reload: true)
     }
 
     private func parseDomains(_ raw: String) -> [String] {
@@ -897,7 +915,10 @@ private struct InstalledAppPickerSheet: View {
         .frame(width: 640, height: 520)
         .task(id: language) {
             isSearchFocused = true
-            await discovery.refresh(force: true, language: language)
+            await discovery.refresh(language: language)
+        }
+        .onDisappear {
+            discovery.clear()
         }
     }
 

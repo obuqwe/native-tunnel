@@ -8,14 +8,17 @@ struct ConnectionsView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var selectedConnectionID: String?
     @State private var filterText = ""
-    @State private var logsExpanded = true
     @State private var copiedLogsRecently = false
+    @State private var sortColumnKey: String? = nil
+    @State private var sortAscending = false
 
     private var language: AppLanguage {
         viewModel.language
     }
 
     var body: some View {
+        let visibleConnections = filteredConnections
+
         VStack(spacing: 0) {
             header
             ViewStatusBanner()
@@ -28,7 +31,7 @@ struct ConnectionsView: View {
                     )
                         .textFieldStyle(.roundedBorder)
                     if !filterText.isEmpty {
-                        Text("\(filteredConnections.count) / \(viewModel.connections.count)")
+                        Text("\(visibleConnections.count) / \(viewModel.connections.count)")
                             .font(.caption.monospacedDigit())
                             .foregroundStyle(.secondary)
                         Button(L10n.t("connections.reset", language)) {
@@ -57,7 +60,7 @@ struct ConnectionsView: View {
                     .background(Color.orange.opacity(0.12))
                 }
 
-                if filteredConnections.isEmpty && !filterText.isEmpty {
+                if visibleConnections.isEmpty && !filterText.isEmpty {
                     VStack(spacing: UISpacing.sm) {
                         Image(systemName: "magnifyingglass")
                             .font(.system(size: 24))
@@ -71,11 +74,21 @@ struct ConnectionsView: View {
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
+                    let outboundNames = viewModel.outboundDisplayNames()
                     ConnectionsTableView(
-                        connections: filteredConnections,
+                        connections: sortedConnections(
+                            visibleConnections,
+                            outboundNames: outboundNames
+                        ),
                         selection: $selectedConnectionID,
                         language: language,
-                        outboundNames: viewModel.outboundDisplayNames(),
+                        outboundNames: outboundNames,
+                        sortColumnKey: sortColumnKey,
+                        sortAscending: sortAscending,
+                        onSortChange: { key, ascending in
+                            sortColumnKey = key
+                            sortAscending = ascending
+                        },
                         onAddProcessRule: { connection in
                             viewModel.addAppRuleForConnection(connection)
                         },
@@ -139,6 +152,49 @@ struct ConnectionsView: View {
         }
     }
 
+    private func sortedConnections(
+        _ list: [ClashConnection],
+        outboundNames: [String: String]
+    ) -> [ClashConnection] {
+        guard let key = sortColumnKey else { return list }
+        return list.sorted { lhs, rhs in
+            if lhs.id == rhs.id { return false }
+            let cmp: ComparisonResult
+            switch key {
+            case "process":
+                let l = ConnectionsTableView.Coordinator.processSortKey(for: lhs)
+                let r = ConnectionsTableView.Coordinator.processSortKey(for: rhs)
+                cmp = l == r ? .orderedSame : (l < r ? .orderedAscending : .orderedDescending)
+            case "host":
+                let l = (lhs.metadata.host ?? lhs.metadata.destinationIP ?? "").lowercased()
+                let r = (rhs.metadata.host ?? rhs.metadata.destinationIP ?? "").lowercased()
+                cmp = l == r ? .orderedSame : (l < r ? .orderedAscending : .orderedDescending)
+            case "rule":
+                let l = "\(lhs.rule ?? "") \(lhs.rulePayload ?? "")".lowercased()
+                let r = "\(rhs.rule ?? "") \(rhs.rulePayload ?? "")".lowercased()
+                cmp = l == r ? .orderedSame : (l < r ? .orderedAscending : .orderedDescending)
+            case "outbound":
+                let l = (lhs.chains.first.flatMap { outboundNames[$0] ?? $0 } ?? "").lowercased()
+                let r = (rhs.chains.first.flatMap { outboundNames[$0] ?? $0 } ?? "").lowercased()
+                cmp = l == r ? .orderedSame : (l < r ? .orderedAscending : .orderedDescending)
+            case "traffic":
+                let l = lhs.upload + lhs.download
+                let r = rhs.upload + rhs.download
+                cmp = l == r ? .orderedSame : (l < r ? .orderedAscending : .orderedDescending)
+            default:
+                return false
+            }
+            switch cmp {
+            case .orderedAscending:
+                return sortAscending
+            case .orderedDescending:
+                return !sortAscending
+            case .orderedSame:
+                return lhs.id < rhs.id
+            }
+        }
+    }
+
     private var header: some View {
         HStack(spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
@@ -183,18 +239,52 @@ struct ConnectionsView: View {
                 .disabled(!viewModel.isConnected)
             }
 
-            Button(L10n.t("connections.process_rule", language)) {
-                guard let selectedConnection else { return }
-                viewModel.addAppRuleForConnection(selectedConnection)
+            Menu(L10n.t("connections.process_rule", language)) {
+                Button {
+                    guard let selectedConnection else { return }
+                    viewModel.addAppRuleForConnection(selectedConnection, target: .direct)
+                } label: {
+                    Label(L10n.t("route.direct", language), systemImage: "arrow.uturn.right")
+                }
+                Button {
+                    guard let selectedConnection else { return }
+                    viewModel.addAppRuleForConnection(selectedConnection, target: .globalProxy)
+                } label: {
+                    Label(L10n.t("route.globalProxy", language), systemImage: "globe")
+                }
+                Button {
+                    guard let selectedConnection else { return }
+                    viewModel.addAppRuleForConnection(selectedConnection, target: .block)
+                } label: {
+                    Label(L10n.t("route.block", language), systemImage: "hand.raised")
+                }
             }
-            .buttonStyle(HoverActionButtonStyle())
+            .menuStyle(.borderlessButton)
+            .fixedSize()
             .disabled(!hasProcessMetadata)
 
-            Button(L10n.t("connections.domain_rule", language)) {
-                guard let selectedConnection else { return }
-                viewModel.addHostRuleForConnection(selectedConnection)
+            Menu(L10n.t("connections.domain_rule", language)) {
+                Button {
+                    guard let selectedConnection else { return }
+                    viewModel.addHostRuleForConnection(selectedConnection, target: .direct)
+                } label: {
+                    Label(L10n.t("route.direct", language), systemImage: "arrow.uturn.right")
+                }
+                Button {
+                    guard let selectedConnection else { return }
+                    viewModel.addHostRuleForConnection(selectedConnection, target: .globalProxy)
+                } label: {
+                    Label(L10n.t("route.globalProxy", language), systemImage: "globe")
+                }
+                Button {
+                    guard let selectedConnection else { return }
+                    viewModel.addHostRuleForConnection(selectedConnection, target: .block)
+                } label: {
+                    Label(L10n.t("route.block", language), systemImage: "hand.raised")
+                }
             }
-            .buttonStyle(HoverActionButtonStyle())
+            .menuStyle(.borderlessButton)
+            .fixedSize()
             .disabled(selectedConnection?.metadata.host?.isEmpty != false)
 
             Divider()
@@ -220,15 +310,19 @@ struct ConnectionsView: View {
             HStack(spacing: UISpacing.sm) {
                 Button {
                     if reduceMotion {
-                        logsExpanded.toggle()
+                        viewModel.logsExpanded.toggle()
                     } else {
                         withAnimation(UIMotion.fast) {
-                            logsExpanded.toggle()
+                            viewModel.logsExpanded.toggle()
                         }
                     }
                 } label: {
                     HStack(spacing: UISpacing.xs) {
-                        Image(systemName: logsExpanded ? "chevron.down" : "chevron.right")
+                        Image(
+                            systemName: viewModel.logsExpanded
+                                ? "chevron.down"
+                                : "chevron.right"
+                        )
                             .font(.caption2.weight(.semibold))
                             .flipsForRightToLeftLayoutDirection(true)
                         Text(
@@ -247,7 +341,7 @@ struct ConnectionsView: View {
 
                 Spacer()
 
-                if logsExpanded {
+                if viewModel.logsExpanded {
                     Button(
                         L10n.t(
                             copiedLogsRecently ? "common.copied" : "common.copy",
@@ -261,7 +355,7 @@ struct ConnectionsView: View {
                 }
             }
 
-            if logsExpanded {
+            if viewModel.logsExpanded {
                 NativeLogTextView(
                     lines: viewModel.recentLogs,
                     emptyText: L10n.t("connections.logs_empty", language)
@@ -274,7 +368,7 @@ struct ConnectionsView: View {
                     )
             }
         }
-        .frame(height: logsExpanded ? 165 : nil)
+        .frame(height: viewModel.logsExpanded ? 165 : nil)
         .padding(.horizontal, UISpacing.lg)
         .padding(.vertical, UISpacing.sm)
     }
@@ -429,6 +523,9 @@ private struct ConnectionsTableView: NSViewRepresentable {
     @Binding var selection: String?
     let language: AppLanguage
     let outboundNames: [String: String]
+    let sortColumnKey: String?
+    let sortAscending: Bool
+    let onSortChange: (String?, Bool) -> Void
     let onAddProcessRule: (ClashConnection) -> Void
     let onAddDomainRule: (ClashConnection) -> Void
 
@@ -467,13 +564,33 @@ private struct ConnectionsTableView: NSViewRepresentable {
 
         scrollView.documentView = tableView
         context.coordinator.tableView = tableView
+        syncSortDescriptors(on: tableView, coordinator: context.coordinator)
         tableView.reloadData()
         return scrollView
+    }
+
+    private func syncSortDescriptors(
+        on tableView: NSTableView,
+        coordinator: Coordinator
+    ) {
+        let desired: [NSSortDescriptor] = sortColumnKey.map {
+            [NSSortDescriptor(key: $0, ascending: sortAscending)]
+        } ?? []
+        let current = tableView.sortDescriptors
+        let matches = current.count == desired.count
+            && zip(current, desired).allSatisfy {
+                $0.key == $1.key && $0.ascending == $1.ascending
+            }
+        guard !matches else { return }
+        coordinator.isSyncingSortDescriptors = true
+        tableView.sortDescriptors = desired
+        coordinator.isSyncingSortDescriptors = false
     }
 
     func updateNSView(_ nsView: NSScrollView, context: Context) {
         guard let tableView = nsView.documentView as? NSTableView else { return }
         context.coordinator.parent = self
+        syncSortDescriptors(on: tableView, coordinator: context.coordinator)
         let languageChanged = context.coordinator.language != language
         if languageChanged {
             context.coordinator.language = language
@@ -601,6 +718,10 @@ private struct ConnectionsTableView: NSViewRepresentable {
             column.width = width
             column.minWidth = minWidth
             column.resizingMask = [.autoresizingMask, .userResizingMask]
+            column.sortDescriptorPrototype = NSSortDescriptor(
+                key: identifier.rawValue,
+                ascending: identifier != ColumnID.traffic
+            )
             if identifier == ColumnID.traffic {
                 column.headerCell.alignment = .right
             }
@@ -615,6 +736,7 @@ private struct ConnectionsTableView: NSViewRepresentable {
         var language: AppLanguage
         var outboundNames: [String: String]
         var isSyncingSelection = false
+        var isSyncingSortDescriptors = false
         weak var tableView: NSTableView?
         private var contextConnection: ClashConnection?
 
@@ -730,6 +852,19 @@ private struct ConnectionsTableView: NSViewRepresentable {
 
         func tableView(
             _ tableView: NSTableView,
+            sortDescriptorsDidChange oldDescriptors: [NSSortDescriptor]
+        ) {
+            guard !isSyncingSortDescriptors else { return }
+            if let primary = tableView.sortDescriptors.first,
+               let key = primary.key {
+                parent.onSortChange(key, primary.ascending)
+            } else {
+                parent.onSortChange(nil, false)
+            }
+        }
+
+        func tableView(
+            _ tableView: NSTableView,
             viewFor tableColumn: NSTableColumn?,
             row: Int
         ) -> NSView? {
@@ -826,6 +961,24 @@ private struct ConnectionsTableView: NSViewRepresentable {
             return fallback
         }
 
+        static func processDisplayName(for connection: ClashConnection) -> String? {
+            let metadata = connection.metadata
+            let rawName: String?
+            if let path = metadata.processPath, !path.isEmpty {
+                rawName = URL(fileURLWithPath: path).lastPathComponent
+            } else {
+                rawName = metadata.process?.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            if let rawName, !rawName.isEmpty {
+                return stripTrailingUserTag(rawName)
+            }
+            return nil
+        }
+
+        static func processSortKey(for connection: ClashConnection) -> String {
+            (processDisplayName(for: connection) ?? "").lowercased()
+        }
+
         static func displayText(
             for connection: ClashConnection,
             column: NSUserInterfaceItemIdentifier,
@@ -835,16 +988,7 @@ private struct ConnectionsTableView: NSViewRepresentable {
             let metadata = connection.metadata
 
             if column == ColumnID.process {
-                let rawName: String?
-                if let path = metadata.processPath, !path.isEmpty {
-                    rawName = URL(fileURLWithPath: path).lastPathComponent
-                } else {
-                    rawName = metadata.process?.trimmingCharacters(in: .whitespacesAndNewlines)
-                }
-                if let rawName, !rawName.isEmpty {
-                    return stripTrailingUserTag(rawName)
-                }
-                return "—"
+                return processDisplayName(for: connection) ?? "—"
             }
 
             if column == ColumnID.host {

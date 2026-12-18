@@ -66,7 +66,7 @@ public struct ConfigStore: Sendable {
         }
 
         let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        encoder.outputFormatting = [.sortedKeys]
         let data = try encoder.encode(config)
 
         try data.write(to: fileURL, options: [.atomic])

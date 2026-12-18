@@ -1,5 +1,24 @@
 import Foundation
 
+public enum CoreMemoryPolicy {
+    public static func clampedMemoryLimitMB(_ value: Int) -> Int {
+        min(max(value, 32), 512)
+    }
+
+    public static func clampedGOGC(_ value: Int) -> Int {
+        min(max(value, 10), 200)
+    }
+
+    public static func softGoMemoryLimitMiB(for memoryLimitMB: Int) -> Int {
+        let clamped = clampedMemoryLimitMB(memoryLimitMB)
+        return min(clamped, max(24, Int(Double(clamped) * 0.75)))
+    }
+
+    public static func goMemoryLimitMiB(for memoryLimitMB: Int) -> Int {
+        softGoMemoryLimitMiB(for: memoryLimitMB)
+    }
+}
+
 // MARK: - Protocols & Server Node
 
 public enum ProxyProtocol: String, Codable, CaseIterable, Sendable {
@@ -279,19 +298,20 @@ public struct ServerNode: Codable, Identifiable, Hashable, Sendable {
         self.sourceURI = sourceURI
     }
 
+    // Remove dynamic load/latency/traffic tokens like [Load: 48%], (71%), 123ms, 84.2 GB
+    private static let dynamicCounterRegexes: [NSRegularExpression] = [
+        #"\[[^\]]*(?:load|ping|ms|%|gb|mb|tb|гб|мб)[^\]]*\]"#,
+        #"\([^\)]*(?:load|ping|ms|%|gb|mb|tb|гб|мб)[^\)]*\)"#,
+        #"\b\d+(?:\.\d+)?\s*(?:%|ms|gb|mb|tb|гб|мб)\b"#,
+    ].compactMap {
+        try? NSRegularExpression(pattern: $0, options: [.caseInsensitive])
+    }
+
     public static func stripDynamicCounters(from name: String) -> String {
         var s = name
-        // Remove dynamic load/latency/traffic tokens like [Load: 48%], (71%), 123ms, 84.2 GB
-        let patterns = [
-            #"\[[^\]]*(?:load|ping|ms|%|gb|mb|tb|гб|мб)[^\]]*\]"#,
-            #"\([^\)]*(?:load|ping|ms|%|gb|mb|tb|гб|мб)[^\)]*\)"#,
-            #"\b\d+(?:\.\d+)?\s*(?:%|ms|gb|mb|tb|гб|мб)\b"#,
-        ]
-        for pattern in patterns {
-            if let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) {
-                let range = NSRange(s.startIndex..<s.endIndex, in: s)
-                s = regex.stringByReplacingMatches(in: s, options: [], range: range, withTemplate: "")
-            }
+        for regex in dynamicCounterRegexes {
+            let range = NSRange(s.startIndex..<s.endIndex, in: s)
+            s = regex.stringByReplacingMatches(in: s, options: [], range: range, withTemplate: "")
         }
         return s.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
     }
@@ -300,6 +320,39 @@ public struct ServerNode: Codable, Identifiable, Hashable, Sendable {
         let normalizedServer = server.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
         let normalizedName = strippedName.lowercased()
         return "\(proto.rawValue)|\(normalizedServer)|\(port)|\(normalizedName)"
+    }
+
+    /// Compares only fields that can affect the compiled core configuration.
+    /// Display metadata and transport ids such as `id`, `name`, and `sourceURI`
+    /// are intentionally ignored.
+    public func hasSameCoreConfiguration(as other: ServerNode) -> Bool {
+        nodeKey == other.nodeKey
+            && strippedName == other.strippedName
+            && proto == other.proto
+            && server == other.server
+            && port == other.port
+            && uuid == other.uuid
+            && password == other.password
+            && username == other.username
+            && method == other.method
+            && flow == other.flow
+            && alterId == other.alterId
+            && packetEncoding == other.packetEncoding
+            && obfsType == other.obfsType
+            && obfsPassword == other.obfsPassword
+            && upMbps == other.upMbps
+            && downMbps == other.downMbps
+            && congestionControl == other.congestionControl
+            && udpRelayMode == other.udpRelayMode
+            && plugin == other.plugin
+            && pluginOpts == other.pluginOpts
+            && shadowTLSVersion == other.shadowTLSVersion
+            && privateKey == other.privateKey
+            && tls == other.tls
+            && transport == other.transport
+            && wireGuard == other.wireGuard
+            && rawSingBoxJSON == other.rawSingBoxJSON
+            && detourNodeKey == other.detourNodeKey
     }
 }
 
@@ -677,7 +730,7 @@ public struct AppSettings: Codable, Hashable, Sendable {
     public var globalHWIDMode: HWIDMode
     public var globalCustomHWID: String
     public var memoryLimitMB: Int       // Default 96 (profiles: 64 / 96 / 128)
-    public var gogc: Int                // Default 100
+    public var gogc: Int                // Default 50
     public var mixedProxyPort: Int      // Default 2080
     public var clashAPIPort: Int        // Default 19090
     public var tunInterfaceName: String // Default "utun99"
@@ -702,7 +755,7 @@ public struct AppSettings: Codable, Hashable, Sendable {
         globalHWIDMode: HWIDMode = .stableHMAC,
         globalCustomHWID: String = "",
         memoryLimitMB: Int = 96,
-        gogc: Int = 100,
+        gogc: Int = 50,
         mixedProxyPort: Int = 2080,
         clashAPIPort: Int = 19090,
         tunInterfaceName: String = "utun99",

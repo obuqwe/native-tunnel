@@ -4,6 +4,87 @@ import Foundation
 import UniformTypeIdentifiers
 import VPNCore
 
+private struct PingOutcome: Sendable {
+    let key: String
+    let delay: Int?
+    let generation: UInt64
+}
+
+@MainActor
+private final class PingBatchBuffer {
+    private unowned let owner: AppViewModel
+    private var pendingStarts: [String: UInt64] = [:]
+    private var pendingOutcomes: [PingOutcome] = []
+
+    init(owner: AppViewModel) {
+        self.owner = owner
+    }
+
+    func start(_ key: String, generation: UInt64) {
+        pendingStarts[key] = generation
+    }
+
+    func finish(_ outcome: PingOutcome) {
+        if pendingStarts[outcome.key] == outcome.generation {
+            pendingStarts.removeValue(forKey: outcome.key)
+        }
+        pendingOutcomes.append(outcome)
+    }
+
+    func flush() {
+        guard !pendingStarts.isEmpty || !pendingOutcomes.isEmpty else {
+            return
+        }
+
+        let starts = pendingStarts
+        pendingStarts.removeAll(keepingCapacity: true)
+        let outcomes = pendingOutcomes
+        pendingOutcomes.removeAll(keepingCapacity: true)
+
+        let validKeys = owner.validPingKeys()
+        var delays = owner.serverDelays
+        var failed = owner.failedPingKeys
+        var pinging = owner.pingingKeys
+
+        // Apply starts BEFORE outcomes so a ping completing within the same batch
+        // does not get stuck in `pingingKeys`. Only apply starts whose generation is still current.
+        for (key, generation) in starts where validKeys.contains(key) && owner.pingGenerationByKey[key] == generation {
+            pinging.insert(key)
+            failed.remove(key)
+        }
+        for outcome in outcomes {
+            // Drop stale outcomes from superseded or invalidated ping runs
+            guard owner.pingGenerationByKey[outcome.key] == outcome.generation else {
+                continue
+            }
+            owner.pingInFlightKeys.remove(outcome.key)
+            pinging.remove(outcome.key)
+            guard validKeys.contains(outcome.key) else {
+                delays.removeValue(forKey: outcome.key)
+                failed.remove(outcome.key)
+                continue
+            }
+            if let delay = outcome.delay, delay > 0 {
+                delays[outcome.key] = delay
+                failed.remove(outcome.key)
+            } else {
+                delays.removeValue(forKey: outcome.key)
+                failed.insert(outcome.key)
+            }
+        }
+
+        if delays != owner.serverDelays {
+            owner.serverDelays = delays
+        }
+        if failed != owner.failedPingKeys {
+            owner.failedPingKeys = failed
+        }
+        if pinging != owner.pingingKeys {
+            owner.pingingKeys = pinging
+        }
+    }
+}
+
 extension AppViewModel {
     nonisolated static func pingKey(
         subscriptionID: UUID,
@@ -81,11 +162,13 @@ extension AppViewModel {
         await updateSubscription(id: newSubscription.id)
     }
 
+    @discardableResult
     func updateSubscription(
         id: UUID,
-        notifyOnError: Bool = true
-    ) async {
-        guard let subscription = subscription(withID: id) else { return }
+        notifyOnError: Bool = true,
+        reload: Bool = true
+    ) async -> Bool {
+        guard let subscription = subscription(withID: id) else { return false }
         let language = config.settings.effectiveLanguage
         guard let urlString = nonEmpty(subscription.url),
               let url = URL(string: urlString),
@@ -98,9 +181,9 @@ extension AppViewModel {
                     subscription.name
                 )
             }
-            return
+            return false
         }
-        guard refreshingSubscriptionIDs.insert(id).inserted else { return }
+        guard refreshingSubscriptionIDs.insert(id).inserted else { return false }
         defer { refreshingSubscriptionIDs.remove(id) }
 
         let settingsSnapshot = config.settings
@@ -108,13 +191,14 @@ extension AppViewModel {
             subscription: subscription,
             settings: settingsSnapshot
         )
-        guard let currentSubscription = self.subscription(withID: id) else { return }
+        guard let currentSubscription = self.subscription(withID: id) else { return false }
 
         let mergeResult = SubscriptionMerger.merge(
             existing: currentSubscription,
             result: result
         )
-        mutateConfig(reload: mergeResult.nodesUpdated) { config in
+        let beforeSubscription = config
+        mutateConfig(reload: reload && mergeResult.nodesUpdated) { config in
             guard let index = config.subscriptions.firstIndex(where: { $0.id == id }) else {
                 return
             }
@@ -126,6 +210,9 @@ extension AppViewModel {
                 )
             }
         }
+        let didChangeCore = mergeResult.nodesUpdated
+            && requiresCoreReload(from: beforeSubscription, to: config)
+        pruneStalePingResults()
 
         if let error = mergeResult.error {
             if notifyOnError {
@@ -144,6 +231,7 @@ extension AppViewModel {
                 String(mergeResult.subscription.nodes.count)
             )
         }
+        return didChangeCore
     }
 
     func refreshAllSubscriptions() async {
@@ -159,9 +247,14 @@ extension AppViewModel {
             errorMessage = L10n.t("error.no_subscriptions_to_refresh", language)
             return
         }
+        var needsReload = false
         for id in ids {
             if isShuttingDown { break }
-            await updateSubscription(id: id, notifyOnError: true)
+            let changed = await updateSubscription(id: id, notifyOnError: true, reload: false)
+            needsReload = needsReload || changed
+        }
+        if needsReload {
+            scheduleReloadAfterConfigChange()
         }
     }
 
@@ -197,9 +290,18 @@ extension AppViewModel {
             guard let lastUpdated = subscription.lastUpdated else { return true }
             return now.timeIntervalSince(lastUpdated) >= Double(intervalHours) * 3600
         }
+        var needsReload = false
         for subscription in candidates {
             if isShuttingDown { break }
-            await updateSubscription(id: subscription.id, notifyOnError: false)
+            let changed = await updateSubscription(
+                id: subscription.id,
+                notifyOnError: false,
+                reload: false
+            )
+            needsReload = needsReload || changed
+        }
+        if needsReload {
+            scheduleReloadAfterConfigChange()
         }
     }
 
@@ -268,6 +370,7 @@ extension AppViewModel {
             config.subscriptions.removeAll(where: { $0.id == id })
         }
         clearPingData(for: id)
+        pruneStalePingResults()
         statusMessage = L10n.t("status.subscription_deleted", language)
     }
 
@@ -339,7 +442,7 @@ extension AppViewModel {
             config.activeGlobalTarget = .specificServer(
                 subscriptionID: subscriptionID,
                 nodeKey: nodeKey,
-                fallbackToSubAuto: true
+                fallbackToSubAuto: false
             )
         }
 
@@ -356,14 +459,22 @@ extension AppViewModel {
             subscriptionID: subscriptionID,
             node: node
         )
-        let selectTag = runtime.compiled.subscriptionSelectTags[subscriptionID]
+        let selectTag = runtime.subscriptionSelectTags[subscriptionID]
             ?? SingBoxTagHelper.subscriptionSelectTag(subscriptionID)
-        let canSelectInSubscription = runtime.emittedOutboundTags.contains(nodeTag)
-            && runtime.emittedOutboundTags.contains(selectTag)
-        let canSelectGlobalToSubscription = runtime.globalProxyMembers.contains(selectTag)
-        let canSelectGlobalToNode = runtime.globalProxyMembers.contains(nodeTag)
+        let compiledNodeTag = runtime.outboundTagsByNodeKey[nodeKey]
+        let nodeIsCompiled = compiledNodeTag == nodeTag
+            && runtime.emittedOutboundTags.contains(nodeTag)
+        let selectMembers = runtime.subscriptionSelectMembers[selectTag] ?? []
+        let nodeIsInSelect = selectMembers.contains(nodeTag)
+        let nodeIsInGlobal = runtime.globalProxyMembers.contains(nodeTag)
+        let selectIsInGlobal = runtime.globalProxyMembers.contains(selectTag)
+        let canSelectInSubscription = nodeIsCompiled && nodeIsInSelect
+        let canSelectGlobalToSubscription = nodeIsCompiled
+            && nodeIsInSelect
+            && selectIsInGlobal
+        let canSelectGlobalToNode = nodeIsCompiled && nodeIsInGlobal
 
-        guard canSelectInSubscription || canSelectGlobalToSubscription || canSelectGlobalToNode else {
+        guard canSelectGlobalToSubscription || canSelectGlobalToNode else {
             await reloadActiveConfiguration()
             if isConnected {
                 statusMessage = L10n.format("status.active_server", language, node.name)
@@ -417,8 +528,8 @@ extension AppViewModel {
             return
         }
 
-        let autoTag = runtime.compiled.subscriptionAutoTags[subscriptionID]
-        let selectTag = runtime.compiled.subscriptionSelectTags[subscriptionID]
+        let autoTag = runtime.subscriptionAutoTags[subscriptionID]
+        let selectTag = runtime.subscriptionSelectTags[subscriptionID]
         guard let autoTag,
               runtime.emittedOutboundTags.contains(autoTag) else {
             await reloadActiveConfiguration()
@@ -499,47 +610,114 @@ extension AppViewModel {
             )
             return seenKeys.insert(key).inserted
         }
+        let availableTargets = uniqueTargets.filter { target in
+            let key = Self.pingKey(
+                subscriptionID: target.subscriptionID,
+                nodeKey: target.node.nodeKey
+            )
+            return !pingInFlightKeys.contains(key)
+        }
         guard maxConcurrency > 0,
-              !uniqueTargets.isEmpty,
+              !availableTargets.isEmpty,
               !isShuttingDown,
               !Task.isCancelled else {
             return
         }
 
-        await withTaskGroup(of: Void.self) { group in
-            let initialCount = min(maxConcurrency, uniqueTargets.count)
-            for target in uniqueTargets.prefix(initialCount) {
+        let initialCount = min(maxConcurrency, availableTargets.count)
+        let initialTargets = Array(availableTargets.prefix(initialCount))
+        var nextIndex = initialCount
+
+        let buffer = PingBatchBuffer(owner: self)
+        var initialGenerations: [String: UInt64] = [:]
+        for target in initialTargets {
+            let key = Self.pingKey(
+                subscriptionID: target.subscriptionID,
+                nodeKey: target.node.nodeKey
+            )
+            pingInFlightKeys.insert(key)
+            let gen = nextPingGeneration(for: key)
+            initialGenerations[key] = gen
+            buffer.start(key, generation: gen)
+        }
+        buffer.flush()
+
+        let flushTask = Task { @MainActor in
+            while !Task.isCancelled {
+                do {
+                    try await Task.sleep(for: .milliseconds(175))
+                } catch {
+                    return
+                }
+                guard !Task.isCancelled else {
+                    return
+                }
+                buffer.flush()
+            }
+        }
+
+        await withTaskGroup(of: PingOutcome.self) { group in
+            for target in initialTargets {
+                let key = Self.pingKey(
+                    subscriptionID: target.subscriptionID,
+                    nodeKey: target.node.nodeKey
+                )
+                let generation = initialGenerations[key] ?? nextPingGeneration(for: key)
                 group.addTask {
-                    await self.pingServer(
+                    let delay = await self.measurePingDelay(
                         subscriptionID: target.subscriptionID,
                         node: target.node
                     )
+                    return PingOutcome(key: key, delay: delay, generation: generation)
                 }
             }
 
-            var nextIndex = initialCount
-            while await group.next() != nil {
-                guard !isShuttingDown, !Task.isCancelled else { break }
-                guard nextIndex < uniqueTargets.count else { continue }
+            while let outcome = await group.next() {
+                buffer.finish(outcome)
 
-                let target = uniqueTargets[nextIndex]
-                nextIndex += 1
-                group.addTask {
-                    await self.pingServer(
+                guard !isShuttingDown, !Task.isCancelled else {
+                    group.cancelAll()
+                    continue
+                }
+
+                let currentValidKeys = validPingKeys()
+                while nextIndex < availableTargets.count {
+                    let target = availableTargets[nextIndex]
+                    nextIndex += 1
+                    let key = Self.pingKey(
                         subscriptionID: target.subscriptionID,
-                        node: target.node
+                        nodeKey: target.node.nodeKey
                     )
+                    guard currentValidKeys.contains(key),
+                          pingInFlightKeys.insert(key).inserted else {
+                        continue
+                    }
+                    let generation = nextPingGeneration(for: key)
+                    buffer.start(key, generation: generation)
+                    group.addTask {
+                        let delay = await self.measurePingDelay(
+                            subscriptionID: target.subscriptionID,
+                            node: target.node
+                        )
+                        return PingOutcome(key: key, delay: delay, generation: generation)
+                    }
+                    break
                 }
             }
         }
+
+        flushTask.cancel()
+        buffer.flush()
     }
 
     func pingServer(subscriptionID: UUID, node: ServerNode) async {
-        let key = Self.pingKey(subscriptionID: subscriptionID, nodeKey: node.nodeKey)
-        guard pingingKeys.insert(key).inserted else { return }
-        failedPingKeys.remove(key)
-        defer { pingingKeys.remove(key) }
+        await pingNodes([(subscriptionID: subscriptionID, node: node)])
+    }
 
+    private func measurePingDelay(
+        subscriptionID: UUID,
+        node: ServerNode
+    ) async -> Int? {
         let pingTestURL = config.settings.effectivePingTestURL
         let measuredDelay: Int?
         if isConnected,
@@ -569,14 +747,7 @@ extension AppViewModel {
                 timeoutMs: 2000
             )
         }
-
-        if let measuredDelay, measuredDelay > 0 {
-            serverDelays[key] = measuredDelay
-            failedPingKeys.remove(key)
-        } else {
-            serverDelays.removeValue(forKey: key)
-            failedPingKeys.insert(key)
-        }
+        return measuredDelay
     }
 
     // MARK: - Import Helpers
@@ -630,6 +801,7 @@ extension AppViewModel {
         mutateConfig(reload: true) { config in
             config.subscriptions.append(imported)
         }
+        pruneStalePingResults()
         statusMessage = L10n.format(
             "status.imported_servers",
             language,

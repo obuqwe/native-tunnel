@@ -577,8 +577,9 @@ public enum SubscriptionMerger {
             )
         }
 
-        let remapping = resolveNodeKeyRemapping(old: existing.nodes, new: validNodes)
-        updated.nodes = validNodes
+        let stableNodes = preserveNodeIDs(in: validNodes, from: existing.nodes)
+        let remapping = resolveNodeKeyRemapping(old: existing.nodes, new: stableNodes)
+        updated.nodes = stableNodes
         updated.infoNotices = deduplicatedNotices
         updated.lastError = nil
         updated.lastUpdated = fetchedAt
@@ -606,6 +607,31 @@ public enum SubscriptionMerger {
             nodesUpdated: true,
             error: nil
         )
+    }
+
+    private static func preserveNodeIDs(
+        in nodes: [ServerNode],
+        from existing: [ServerNode]
+    ) -> [ServerNode] {
+        var existingIDsByNodeKey: [String: [UUID]] = [:]
+        for node in existing {
+            existingIDsByNodeKey[node.nodeKey, default: []].append(node.id)
+        }
+        guard !existingIDsByNodeKey.isEmpty else {
+            return nodes
+        }
+
+        return nodes.map { node in
+            guard var availableIDs = existingIDsByNodeKey[node.nodeKey],
+                  !availableIDs.isEmpty else {
+                return node
+            }
+            let preservedID = availableIDs.removeFirst()
+            existingIDsByNodeKey[node.nodeKey] = availableIDs
+            var stabilized = node
+            stabilized.id = preservedID
+            return stabilized
+        }
     }
 
     public static func merge(

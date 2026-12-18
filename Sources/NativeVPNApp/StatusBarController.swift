@@ -43,6 +43,8 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             .store(in: &cancellables)
 
         viewModel.$config
+            .map { $0.settings.effectiveLanguage }
+            .removeDuplicates()
             .sink { [weak self] _ in
                 Task { @MainActor in
                     self?.updateIcon()
@@ -223,9 +225,12 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     }
 
     func menuDidClose(_ menu: NSMenu) {
-        // Do NOT clear `actionTargets` synchronously here: AppKit invokes
-        // `menuDidClose(_:)` BEFORE dispatching the clicked item's action to its
-        // weak `target`. Old targets are replaced on the next `menuNeedsUpdate(_:)`.
+        // AppKit dispatches the selected item's action after `menuDidClose(_:)`,
+        // so release the item targets on the next main-queue turn.
+        DispatchQueue.main.async { [weak self, weak menu] in
+            menu?.removeAllItems()
+            self?.actionTargets.removeAll(keepingCapacity: false)
+        }
     }
 
     func updateIcon() {

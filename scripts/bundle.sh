@@ -4,7 +4,16 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 DIST_DIR="$ROOT_DIR/dist"
-APP_DIR="$DIST_DIR/Native.app"
+DEV_BUILD="${DEV_BUILD:-0}"
+BUILD_CONFIG="${BUILD_CONFIG:-release}"
+if [[ "$DEV_BUILD" == "1" ]]; then
+    APP_NAME="Native Dev"
+    BUNDLE_ID="com.nativevpn.app.dev"
+else
+    APP_NAME="Native"
+    BUNDLE_ID="com.nativevpn.app"
+fi
+APP_DIR="$DIST_DIR/${APP_NAME}.app"
 TARGET_ARCH="${TARGET_ARCH:-arm64}"
 
 case "$TARGET_ARCH" in
@@ -17,9 +26,9 @@ esac
 
 cd "$ROOT_DIR"
 
-swift build -c release --arch "$TARGET_ARCH" --product NativeVPNApp
-swift build -c release --arch "$TARGET_ARCH" --product nativevpnd
-BIN_DIR="$(swift build -c release --arch "$TARGET_ARCH" --show-bin-path)"
+swift build -c "$BUILD_CONFIG" --arch "$TARGET_ARCH" --product NativeVPNApp
+swift build -c "$BUILD_CONFIG" --arch "$TARGET_ARCH" --product nativevpnd
+BIN_DIR="$(swift build -c "$BUILD_CONFIG" --arch "$TARGET_ARCH" --show-bin-path)"
 
 if [[ ! -x "$BIN_DIR/NativeVPNApp" ]]; then
     echo "NativeVPNApp binary not found in $BIN_DIR" >&2
@@ -31,7 +40,7 @@ if [[ ! -x "$BIN_DIR/nativevpnd" ]]; then
 fi
 
 mkdir -p "$DIST_DIR"
-if [[ "$APP_DIR" != "$ROOT_DIR/dist/Native.app" ]]; then
+if [[ "$APP_DIR" != "$ROOT_DIR/dist/Native.app" && "$APP_DIR" != "$ROOT_DIR/dist/Native Dev.app" ]]; then
     echo "Refusing to replace unexpected path: $APP_DIR" >&2
     exit 1
 fi
@@ -44,11 +53,12 @@ ICONSET_DIR="$TMP_DIR/AppIcon.iconset"
 mkdir -p "$ICONSET_DIR"
 
 SWIFT_BIN="$(command -v swift)"
-"$SWIFT_BIN" - "$ICONSET_DIR" <<'SWIFT'
+"$SWIFT_BIN" - "$ICONSET_DIR" "$DEV_BUILD" <<'SWIFT'
 import AppKit
 import Foundation
 
 let outputDirectory = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
+let isDevBuild = CommandLine.arguments.count > 2 && CommandLine.arguments[2] == "1"
 let fileManager = FileManager.default
 try fileManager.createDirectory(at: outputDirectory, withIntermediateDirectories: true)
 
@@ -88,10 +98,15 @@ func drawIcon(pixels: Int, to url: URL) throws {
         xRadius: size * 0.22,
         yRadius: size * 0.22
     )
-    let gradient = NSGradient(
-        starting: NSColor(calibratedRed: 0.10, green: 0.35, blue: 0.88, alpha: 1),
-        ending: NSColor(calibratedRed: 0.31, green: 0.18, blue: 0.72, alpha: 1)
-    )
+    let gradient = isDevBuild
+        ? NSGradient(
+            starting: NSColor(calibratedRed: 0.92, green: 0.45, blue: 0.08, alpha: 1),
+            ending: NSColor(calibratedRed: 0.78, green: 0.22, blue: 0.14, alpha: 1)
+        )
+        : NSGradient(
+            starting: NSColor(calibratedRed: 0.10, green: 0.35, blue: 0.88, alpha: 1),
+            ending: NSColor(calibratedRed: 0.31, green: 0.18, blue: 0.72, alpha: 1)
+        )
     gradient?.draw(in: background, angle: 90)
 
     NSColor.white.withAlphaComponent(0.22).setStroke()
@@ -196,21 +211,21 @@ cat > "$APP_DIR/Contents/Info.plist" <<PLIST
     <key>CFBundleDevelopmentRegion</key>
     <string>ru</string>
     <key>CFBundleDisplayName</key>
-    <string>Native</string>
+    <string>${APP_NAME}</string>
     <key>CFBundleExecutable</key>
     <string>NativeVPNApp</string>
     <key>CFBundleIconFile</key>
     <string>AppIcon</string>
     <key>CFBundleIdentifier</key>
-    <string>com.nativevpn.app</string>
+    <string>${BUNDLE_ID}</string>
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleName</key>
-    <string>Native</string>
+    <string>${APP_NAME}</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>${APP_VERSION}</string>
+    <string>${APP_VERSION}$( [[ "$DEV_BUILD" == "1" ]] && echo "-dev" )</string>
     <key>CFBundleVersion</key>
     <string>1</string>
     <key>LSMinimumSystemVersion</key>
@@ -267,7 +282,7 @@ sign_code "$APP_DIR/Contents/Resources/uninstall-daemon.sh"
 
 (
     cd "$DIST_DIR"
-    /usr/bin/codesign --verify --deep --strict Native.app
+    /usr/bin/codesign --verify --deep --strict "${APP_NAME}.app"
 )
 
 echo "Built $APP_DIR"

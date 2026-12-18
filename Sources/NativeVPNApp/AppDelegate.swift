@@ -84,6 +84,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        viewModel?.flushPendingAppRuleDomainsUpdates(reload: false)
         viewModel?.saveConfigNow()
     }
 

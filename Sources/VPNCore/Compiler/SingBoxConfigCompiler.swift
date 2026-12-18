@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 public struct CompiledSingBoxConfig: Equatable, Sendable {
@@ -6,19 +7,28 @@ public struct CompiledSingBoxConfig: Equatable, Sendable {
     public let subscriptionAutoTags: [UUID: String]
     public let subscriptionSelectTags: [UUID: String]
     public let warnings: [String]
+    public let emittedOutboundTags: Set<String>
+    public let globalProxyMembers: Set<String>
+    public let subscriptionSelectMembers: [String: Set<String>]
 
     public init(
         jsonData: Data,
         outboundTagsByNodeKey: [String: String],
         subscriptionAutoTags: [UUID: String],
         subscriptionSelectTags: [UUID: String],
-        warnings: [String]
+        warnings: [String],
+        emittedOutboundTags: Set<String> = [],
+        globalProxyMembers: Set<String> = [],
+        subscriptionSelectMembers: [String: Set<String>] = [:]
     ) {
         self.jsonData = jsonData
         self.outboundTagsByNodeKey = outboundTagsByNodeKey
         self.subscriptionAutoTags = subscriptionAutoTags
         self.subscriptionSelectTags = subscriptionSelectTags
         self.warnings = warnings
+        self.emittedOutboundTags = emittedOutboundTags
+        self.globalProxyMembers = globalProxyMembers
+        self.subscriptionSelectMembers = subscriptionSelectMembers
     }
 }
 
@@ -39,6 +49,31 @@ public enum SingBoxConfigCompilerError: Error, LocalizedError, Equatable, Sendab
 /// Compiles the persisted NativeVPN configuration into a strict sing-box-lx 1.14 JSON document.
 public struct SingBoxConfigCompiler: Sendable {
     public init() {}
+
+    public static func cachedRemoteRuleSetFileName(
+        tag: String,
+        remoteURL: String
+    ) -> String? {
+        let cleanTag = tag.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanURL = remoteURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanTag.isEmpty, !cleanURL.isEmpty else {
+            return nil
+        }
+
+        let sanitizedTag = cleanTag
+            .replacingOccurrences(
+                of: #"[^A-Za-z0-9_-]+"#,
+                with: "-",
+                options: .regularExpression
+            )
+            .trimmingCharacters(in: CharacterSet(charactersIn: "-_"))
+        let prefix = String((sanitizedTag.isEmpty ? "ruleset" : sanitizedTag).prefix(64))
+        let digest = SHA256.hash(data: Data(cleanURL.utf8))
+        let shortHash = digest.prefix(4)
+            .map { String(format: "%02x", $0) }
+            .joined()
+        return "\(prefix)-\(shortHash).srs"
+    }
 
     public func compile(
         config: NativeVPNConfig,
@@ -137,6 +172,10 @@ private enum CompilerEngine {
 
         var warnings: [String] = []
 
+        var effectiveFakeIP: Bool {
+            config.settings.dns.enableFakeIP && config.settings.tunnelMode == .tun
+        }
+
         var referencedSubscriptionIDs: Set<UUID> = []
         var allNodesRequested: Set<UUID> = []
         var autoRequested: Set<UUID> = []
@@ -156,11 +195,13 @@ private enum CompilerEngine {
 
         var autoTags: [UUID: String] = [:]
         var selectTags: [UUID: String] = [:]
+        var subscriptionSelectMembers: [String: Set<String>] = [:]
         var autoGroupDictionaries: [[String: Any]] = []
         var selectGroupDictionaries: [[String: Any]] = []
 
         var usedRuleSets: Set<String> = []
         var resolutionWarningKeys: Set<String> = []
+        var needsBlockOutbound = false
 
         init(
             config: NativeVPNConfig,
@@ -265,8 +306,10 @@ private enum CompilerEngine {
             emitReferencedNodes()
             buildSubscriptionGroups()
 
-            let globalProxy = buildGlobalProxyDictionary()
-            let proxyAvailable = hasAnyProxyNode
+            let (globalProxy, vpnOutbound) = buildGlobalAndVPNSelectors()
+            // Any active proxy node or fail-closed block state requires DNS and
+            // remote rule-sets to route exclusively through the VPN-only selector.
+            let proxyAvailable = hasAnyProxyNode || needsBlockOutbound
 
             let routeRules = buildRouteRules()
             let dnsDictionary = buildDNSDictionary(hasAnyProxy: proxyAvailable)
@@ -280,16 +323,22 @@ private enum CompilerEngine {
             allOutbounds.append(contentsOf: autoGroupDictionaries)
             allOutbounds.append(contentsOf: selectGroupDictionaries)
             allOutbounds.append(globalProxy)
+            if let vpnOutbound {
+                allOutbounds.append(vpnOutbound)
+            }
             allOutbounds.append(["type": "direct", "tag": "direct"])
+            if needsBlockOutbound {
+                allOutbounds.append(["type": "block", "tag": "block"])
+            }
 
-            let services = buildServices()
+            let services: [[String: Any]] = []
             let experimental = buildExperimentalDictionary()
             let log: [String: Any] = [
-                "level": "info",
+                "level": "warn",
                 "timestamp": true,
             ]
 
-            let root: [String: Any] = [
+            var root: [String: Any] = [
                 "log": log,
                 "dns": dnsDictionary,
                 "endpoints": endpoints,
@@ -299,10 +348,43 @@ private enum CompilerEngine {
                 "services": services,
                 "experimental": experimental,
             ]
+            if !endpoints.isEmpty {
+                root["lx"] = [
+                    "wg": [
+                        "idle": [
+                            "suspend": "30s",
+                            "suspend_reachable": "5m",
+                            "teardown": "10m",
+                            "lazy_build": true,
+                            "build_max": 4,
+                            "build_overflow": "wait",
+                        ],
+                        "buffers": [
+                            "read_datagram_count": 16,
+                            "send_by_mtu": true,
+                        ],
+                    ],
+                ]
+            }
 
             guard JSONSerialization.isValidJSONObject(root) else {
                 throw SingBoxConfigCompilerError.serializationFailed("Root object contains non-JSON values")
             }
+
+            var emittedOutboundTags = Set<String>()
+            for item in allOutbounds {
+                if let tag = item["tag"] as? String {
+                    emittedOutboundTags.insert(tag)
+                }
+            }
+            for item in endpoints {
+                if let tag = item["tag"] as? String {
+                    emittedOutboundTags.insert(tag)
+                }
+            }
+            let globalProxyMembers = Set(
+                (globalProxy["outbounds"] as? [String]) ?? []
+            )
 
             let jsonData: Data
             do {
@@ -319,7 +401,10 @@ private enum CompilerEngine {
                 outboundTagsByNodeKey: outboundTagsByNodeKey,
                 subscriptionAutoTags: autoTags,
                 subscriptionSelectTags: selectTags,
-                warnings: warnings
+                warnings: warnings,
+                emittedOutboundTags: emittedOutboundTags,
+                globalProxyMembers: globalProxyMembers,
+                subscriptionSelectMembers: subscriptionSelectMembers
             )
         }
 
@@ -543,14 +628,19 @@ private enum CompilerEngine {
                 return byNodeKey
             }
             // Clash imports populate detourNodeKey with the referenced proxy name.
+            let strippedKey = ServerNode.stripDynamicCounters(from: nodeKey)
             if let sameSubscriptionByName = locationsBySubscription[subscriptionID]?.first(where: {
-                $0.node.name == nodeKey || $0.node.strippedName == nodeKey
+                $0.node.name == nodeKey
+                    || $0.node.strippedName == nodeKey
+                    || $0.node.strippedName == strippedKey
             }) {
                 return sameSubscriptionByName
             }
             for subscription in enabledSubscriptions {
                 if let match = locationsBySubscription[subscription.id]?.first(where: {
-                    $0.node.name == nodeKey || $0.node.strippedName == nodeKey
+                    $0.node.name == nodeKey
+                        || $0.node.strippedName == nodeKey
+                        || $0.node.strippedName == strippedKey
                 }) {
                     return match
                 }
@@ -659,6 +749,7 @@ private enum CompilerEngine {
                     selector["default"] = defaultTag
                 }
                 selectGroupDictionaries.append(selector)
+                subscriptionSelectMembers[selectTag] = Set(members)
                 selectTags[subscription.id] = selectTag
             }
         }
@@ -679,18 +770,18 @@ private enum CompilerEngine {
                 }
                 warnOnce(
                     key: "missing-auto-\(subscriptionID.uuidString)",
-                    message: "subscriptionAuto target for \(subscriptionID.uuidString) has no compiled urltest group; routing direct"
+                    message: "subscriptionAuto target for \(subscriptionID.uuidString) has no compiled urltest group; blocking traffic"
                 )
-                return .outbound("direct")
+                return .reject
             case .subscriptionSelect(let subscriptionID):
                 if let tag = selectTags[subscriptionID] {
                     return .outbound(tag)
                 }
                 warnOnce(
                     key: "missing-select-\(subscriptionID.uuidString)",
-                    message: "subscriptionSelect target for \(subscriptionID.uuidString) has no compiled selector group; routing direct"
+                    message: "subscriptionSelect target for \(subscriptionID.uuidString) has no compiled selector group; blocking traffic"
                 )
-                return .outbound("direct")
+                return .reject
             case .specificServer(let subscriptionID, let nodeKey, let fallbackToSubAuto):
                 let request = SpecificNodeRequest(
                     subscriptionID: subscriptionID,
@@ -703,11 +794,14 @@ private enum CompilerEngine {
                 if fallbackToSubAuto, let autoTag = autoTags[subscriptionID] {
                     return .outbound(autoTag)
                 }
+                let reason = fallbackToSubAuto
+                    ? "no compiled urltest group is available; blocking traffic"
+                    : "blocking traffic because fallbackToSubAuto is false"
                 warnOnce(
                     key: "missing-specific-\(subscriptionID.uuidString)|\(nodeKey)|\(fallbackToSubAuto)",
-                    message: "specificServer nodeKey '\(nodeKey)' was not found in subscription \(subscriptionID.uuidString); routing direct"
+                    message: "specificServer nodeKey '\(nodeKey)' was not found in subscription \(subscriptionID.uuidString); \(reason)"
                 )
-                return .outbound("direct")
+                return .reject
             }
         }
 
@@ -719,23 +813,32 @@ private enum CompilerEngine {
 
         // MARK: Global Proxy
 
-        private func buildGlobalProxyDictionary() -> [String: Any] {
-            var members: [String] = []
+        private func buildGlobalAndVPNSelectors() -> (globalProxy: [String: Any], vpnOutbound: [String: Any]?) {
+            var proxyMembers: [String] = []
             func appendUnique(_ tag: String?) {
-                guard let tag, !tag.isEmpty, tag != "global-proxy", !members.contains(tag) else {
+                guard let tag,
+                      !tag.isEmpty,
+                      tag != "global-proxy",
+                      tag != "vpn-outbound",
+                      tag != "direct",
+                      !proxyMembers.contains(tag) else {
                     return
                 }
-                members.append(tag)
+                proxyMembers.append(tag)
             }
 
             var activeProxyTag: String?
-            switch resolveTarget(config.activeGlobalTarget) {
-            case .outbound(let tag):
-                if tag != "direct", tag != "global-proxy" {
+            var activeTargetUnresolved = false
+            switch config.activeGlobalTarget {
+            case .subscriptionAuto, .subscriptionSelect, .specificServer:
+                switch resolveTarget(config.activeGlobalTarget) {
+                case .outbound(let tag) where tag != "direct" && tag != "global-proxy":
                     activeProxyTag = tag
                     appendUnique(tag)
+                case .reject, .outbound:
+                    activeTargetUnresolved = true
                 }
-            case .reject:
+            case .direct, .block, .globalProxy:
                 break
             }
 
@@ -778,35 +881,75 @@ private enum CompilerEngine {
                 }
             }
 
-            appendUnique("direct")
-            if members.isEmpty {
-                members.append("direct")
+            if activeTargetUnresolved {
+                // Keep global-proxy and vpn-outbound strictly locked to `block` so
+                // sing-box selector cache cannot restore a stale proxy or leak direct.
+                needsBlockOutbound = true
+                let blockedGlobal: [String: Any] = [
+                    "type": "selector",
+                    "tag": "global-proxy",
+                    "outbounds": ["block"],
+                    "default": "block",
+                ]
+                let blockedVPN: [String: Any] = [
+                    "type": "selector",
+                    "tag": "vpn-outbound",
+                    "outbounds": ["block"],
+                    "default": "block",
+                ]
+                return (blockedGlobal, blockedVPN)
             }
 
-            let fallbackDefault = fallbackDefaultTag(members: members)
+            var globalMembers = proxyMembers
+            globalMembers.append("direct")
+
+            let fallbackDefault = fallbackDefaultTag(members: globalMembers)
             let defaultTag: String
             switch config.activeGlobalTarget {
             case .direct, .block:
                 defaultTag = "direct"
             case .globalProxy:
                 defaultTag = fallbackDefault
-                    ?? members.first(where: { $0 != "direct" })
+                    ?? proxyMembers.first
                     ?? "direct"
             case .subscriptionAuto, .subscriptionSelect, .specificServer:
-                if let activeProxyTag, members.contains(activeProxyTag) {
-                    defaultTag = activeProxyTag
-                } else {
-                    defaultTag = "direct"
-                }
+                defaultTag = activeProxyTag ?? "direct"
             }
 
-            let safeDefault = members.contains(defaultTag) ? defaultTag : (members.first ?? "direct")
-            return [
+            let safeGlobalDefault = globalMembers.contains(defaultTag)
+                ? defaultTag
+                : (globalMembers.first ?? "direct")
+            let globalProxy: [String: Any] = [
                 "type": "selector",
                 "tag": "global-proxy",
-                "outbounds": members,
-                "default": safeDefault,
+                "outbounds": globalMembers,
+                "default": safeGlobalDefault,
             ]
+
+            let vpnOutbound: [String: Any]?
+            if !proxyMembers.isEmpty {
+                let vpnDefault = activeProxyTag
+                    ?? fallbackDefaultTag(members: proxyMembers)
+                    ?? proxyMembers[0]
+                vpnOutbound = [
+                    "type": "selector",
+                    "tag": "vpn-outbound",
+                    "outbounds": proxyMembers,
+                    "default": proxyMembers.contains(vpnDefault) ? vpnDefault : proxyMembers[0],
+                ]
+            } else if hasAnyProxyNode || needsBlockOutbound {
+                needsBlockOutbound = true
+                vpnOutbound = [
+                    "type": "selector",
+                    "tag": "vpn-outbound",
+                    "outbounds": ["block"],
+                    "default": "block",
+                ]
+            } else {
+                vpnOutbound = nil
+            }
+
+            return (globalProxy, vpnOutbound)
         }
 
         private func fallbackDefaultTag(members: [String]) -> String? {
@@ -885,6 +1028,30 @@ private enum CompilerEngine {
                     domainSuffixes: suffixes,
                     to: &rules
                 )
+            }
+
+            // Ensure background .srs rule-set prefetch requests from NativeVPNApp over mixed-in
+            // always use the VPN-only selector (never direct), even when defaultUnmatchedDirect == true
+            // or activeGlobalTarget == .direct.
+            if hasAnyProxyNode || needsBlockOutbound {
+                let remoteRuleSetHosts = Array(Set(config.ruleSets.compactMap { def -> String? in
+                    guard def.enabled,
+                          trimmed(def.localFileName) == nil,
+                          let rawURL = trimmed(def.remoteURL),
+                          let host = URL(string: rawURL)?.host?.lowercased(),
+                          !host.isEmpty else {
+                        return nil
+                    }
+                    return host
+                })).sorted()
+                if !remoteRuleSetHosts.isEmpty {
+                    rules.append([
+                        "inbound": ["mixed-in"],
+                        "process_name": ["NativeVPNApp"],
+                        "domain": remoteRuleSetHosts,
+                        "outbound": "vpn-outbound",
+                    ])
+                }
             }
 
             if config.settings.routingMode != .appOnly {
@@ -1262,13 +1429,26 @@ private enum CompilerEngine {
             let remoteInput = trimmed(dnsConfig.remoteDNSServer) ?? "https://1.1.1.1/dns-query"
             let remoteSpec: ParsedDNSServer
             if remoteInput.lowercased() == "local" || remoteInput.lowercased() == "system" {
-                remoteSpec = ParsedDNSServer(
-                    type: "local",
-                    server: nil,
-                    port: nil,
-                    path: nil,
-                    tlsServerName: nil
-                )
+                if hasAnyProxy {
+                    warnings.append(
+                        "Remote DNS '\(remoteInput)' cannot be detoured through VPN; falling back to https://1.1.1.1/dns-query"
+                    )
+                    remoteSpec = ParsedDNSServer(
+                        type: "https",
+                        server: "1.1.1.1",
+                        port: 443,
+                        path: "/dns-query",
+                        tlsServerName: nil
+                    )
+                } else {
+                    remoteSpec = ParsedDNSServer(
+                        type: "local",
+                        server: nil,
+                        port: nil,
+                        path: nil,
+                        tlsServerName: nil
+                    )
+                }
             } else if let parsed = parseDNSServerSpec(remoteInput, defaultPort: 443) {
                 remoteSpec = parsed
             } else {
@@ -1285,28 +1465,19 @@ private enum CompilerEngine {
             }
             let remoteDetour: String? = remoteSpec.type == "local"
                 ? nil
-                : (hasAnyProxy ? "global-proxy" : "direct")
+                : (hasAnyProxy ? "vpn-outbound" : "direct")
             servers.append(makeDNSServerDictionary(spec: remoteSpec, tag: "dns-remote", detour: remoteDetour))
 
-            let effectiveFakeIP = dnsConfig.enableFakeIP && config.settings.tunnelMode == .tun
             if effectiveFakeIP {
                 servers.append([
                     "type": "fakeip",
                     "tag": "dns-fakeip",
-                    "inet4_range": "198.18.0.0/15",
-                    "inet6_range": "fc00::/18",
+                    "inet4_range": "198.18.0.0/16",
+                    "inet6_range": "fc00::/113",
                 ])
             }
 
             var rules: [[String: Any]] = []
-            let bypassDomains = cleanList(dnsConfig.fakeIPBypassDomains)
-            if !bypassDomains.isEmpty {
-                rules.append([
-                    "domain_suffix": bypassDomains,
-                    "action": "route",
-                    "server": "dns-direct",
-                ])
-            }
 
             // Only pure domain matchers belong in dns.rules; sing-box 1.14 rejects any rule_set
             // containing IP/CIDR entries (such as geoip-ru / geoip-cn / geoip-ir) in DNS rules.
@@ -1342,6 +1513,15 @@ private enum CompilerEngine {
                     extraRule["server"] = "dns-direct"
                     rules.append(extraRule)
                 }
+            }
+
+            let bypassDomains = cleanList(dnsConfig.fakeIPBypassDomains)
+            if !bypassDomains.isEmpty {
+                rules.append([
+                    "domain_suffix": bypassDomains,
+                    "action": "route",
+                    "server": hasAnyProxy ? "dns-remote" : "dns-direct",
+                ])
             }
 
             if effectiveFakeIP {
@@ -1520,9 +1700,15 @@ private enum CompilerEngine {
                     let path = joinRuleSetPath(directory: ruleSetsDirectory, fileName: localFileName)
                     dictionary["path"] = path
                     let ext = (path as NSString).pathExtension.lowercased()
-                    if ext != "srs" && ext != "json" {
+                    if ext != "json" {
                         dictionary["format"] = "binary"
                     }
+                } else if let cachedLocalPath = existingLocalRuleSetPath(
+                    definition: definition
+                ) {
+                    dictionary["type"] = "local"
+                    dictionary["format"] = "binary"
+                    dictionary["path"] = cachedLocalPath
                 } else {
                     let url = definition.remoteURL.trimmingCharacters(in: .whitespacesAndNewlines)
                     guard !url.isEmpty else {
@@ -1530,7 +1716,7 @@ private enum CompilerEngine {
                         continue
                     }
                     dictionary["url"] = url
-                    dictionary["download_detour"] = hasAnyProxy ? "global-proxy" : "direct"
+                    dictionary["download_detour"] = hasAnyProxy ? "vpn-outbound" : "direct"
                     let urlPath = URL(string: url)?.path ?? url
                     let ext = (urlPath as NSString).pathExtension.lowercased()
                     if ext != "srs" && ext != "json" {
@@ -1541,6 +1727,44 @@ private enum CompilerEngine {
                 dictionaries.append(dictionary)
             }
             return dictionaries
+        }
+
+        private func existingLocalRuleSetPath(
+            definition: RuleSetDefinition
+        ) -> String? {
+            guard let tag = trimmed(definition.tag),
+                  let remoteURL = trimmed(definition.remoteURL),
+                  let fileName = SingBoxConfigCompiler.cachedRemoteRuleSetFileName(
+                      tag: tag,
+                      remoteURL: remoteURL
+                  ) else {
+                return nil
+            }
+            let path = joinRuleSetPath(
+                directory: ruleSetsDirectory,
+                fileName: fileName
+            )
+            guard Self.isValidCachedSRSFile(atPath: path) else {
+                return nil
+            }
+            return path
+        }
+
+        private static func isValidCachedSRSFile(atPath path: String) -> Bool {
+            guard let handle = FileHandle(forReadingAtPath: path) else {
+                return false
+            }
+            defer { try? handle.close() }
+            guard let header = try? handle.read(upToCount: 8),
+                  header.count >= 8 else {
+                return false
+            }
+            // sing-box binary SRS header: "SRS" magic (3 bytes) + version (1...3) + zlib header (0x78)
+            return header[0] == 0x53
+                && header[1] == 0x52
+                && header[2] == 0x53
+                && (1...3).contains(header[3])
+                && header[4] == 0x78
         }
 
         private func joinRuleSetPath(directory: String, fileName: String) -> String {
@@ -1610,6 +1834,8 @@ private enum CompilerEngine {
                     "auto_route": true,
                     "strict_route": true,
                     "stack": "system",
+                    "mtu": 4064,
+                    "udp_timeout": "2m",
                 ])
             }
 
@@ -1622,24 +1848,6 @@ private enum CompilerEngine {
             return inbounds
         }
 
-        private func buildServices() -> [[String: Any]] {
-            var memoryLimitMB = config.settings.memoryLimitMB
-            if memoryLimitMB <= 0 {
-                warnings.append(
-                    "Invalid memoryLimitMB \(memoryLimitMB); falling back to 96MB for oom-killer"
-                )
-                memoryLimitMB = 96
-            }
-            return [[
-                "type": "oom-killer",
-                "tag": "oom-killer",
-                "memory_limit": "\(memoryLimitMB)MB",
-                "safety_margin": "16MB",
-                "min_interval": "250ms",
-                "max_interval": "5s",
-            ]]
-        }
-
         private func buildExperimentalDictionary() -> [String: Any] {
             [
                 "clash_api": [
@@ -1649,7 +1857,7 @@ private enum CompilerEngine {
                 "cache_file": [
                     "enabled": true,
                     "path": cacheFilePath,
-                    "store_fakeip": config.settings.dns.enableFakeIP,
+                    "store_fakeip": effectiveFakeIP,
                 ],
             ]
         }

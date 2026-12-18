@@ -42,6 +42,35 @@ public enum SanitizerError: Error, LocalizedError, Equatable, Sendable {
     }
 }
 
+public struct SanitizedConfigMetadata: Equatable, Sendable {
+    public let clashAPIPort: Int
+    public let mixedProxyPort: Int?
+    public let hasTUN: Bool
+    public let tunInterfaceName: String?
+
+    public init(
+        clashAPIPort: Int,
+        mixedProxyPort: Int?,
+        hasTUN: Bool,
+        tunInterfaceName: String?
+    ) {
+        self.clashAPIPort = clashAPIPort
+        self.mixedProxyPort = mixedProxyPort
+        self.hasTUN = hasTUN
+        self.tunInterfaceName = tunInterfaceName
+    }
+}
+
+public struct SanitizedConfig: Equatable, Sendable {
+    public let data: Data
+    public let metadata: SanitizedConfigMetadata
+
+    public init(data: Data, metadata: SanitizedConfigMetadata) {
+        self.data = data
+        self.metadata = metadata
+    }
+}
+
 /// Security boundary enforced by the privileged `nativevpnd` daemon before launching sing-box.
 public struct ConfigSanitizer: Sendable {
     public init() {}
@@ -52,7 +81,7 @@ public struct ConfigSanitizer: Sendable {
         enforcedSecret: String,
         enforcedCachePath: String,
         allowedRuleSetDirectory: String
-    ) throws -> Data {
+    ) throws -> SanitizedConfig {
         try Self.sanitize(
             rawData,
             enforcedPort: enforcedPort,
@@ -68,7 +97,7 @@ public struct ConfigSanitizer: Sendable {
         enforcedSecret: String,
         enforcedCachePath: String,
         allowedRuleSetDirectory: String
-    ) throws -> Data {
+    ) throws -> SanitizedConfig {
         guard (1...65535).contains(enforcedPort) else {
             throw SanitizerError.invalidConfiguration(
                 "enforcedPort must be within 1...65535"
@@ -99,7 +128,7 @@ public struct ConfigSanitizer: Sendable {
 
         try rejectForbiddenOutbounds(in: root, key: "outbounds")
         try rejectForbiddenOutbounds(in: root, key: "endpoints")
-        try validateInbounds(in: root)
+        let inboundMetadata = try validateInbounds(in: root)
 
         // Remove log.output: the daemon launches sing-box with stderr captured.
         if let logValue = root["log"] {
@@ -163,7 +192,15 @@ public struct ConfigSanitizer: Sendable {
         guard output.count <= IPCConstants.maxPayloadBytes else {
             throw SanitizerError.payloadTooLarge(output.count)
         }
-        return output
+        return SanitizedConfig(
+            data: output,
+            metadata: SanitizedConfigMetadata(
+                clashAPIPort: enforcedPort,
+                mixedProxyPort: inboundMetadata.mixedProxyPort,
+                hasTUN: inboundMetadata.hasTUN,
+                tunInterfaceName: inboundMetadata.tunInterfaceName
+            )
+        )
     }
 
     // MARK: - Forbidden Transports / Inbounds
@@ -186,9 +223,18 @@ public struct ConfigSanitizer: Sendable {
         }
     }
 
-    private static func validateInbounds(in root: [String: Any]) throws {
+    private struct InboundMetadata {
+        var mixedProxyPort: Int?
+        var hasTUN = false
+        var tunInterfaceName: String?
+    }
+
+    private static func validateInbounds(
+        in root: [String: Any]
+    ) throws -> InboundMetadata {
+        var metadata = InboundMetadata()
         guard let value = root["inbounds"] else {
-            return
+            return metadata
         }
         guard let array = value as? [Any] else {
             throw SanitizerError.invalidConfiguration("inbounds must be an array")
@@ -207,8 +253,39 @@ public struct ConfigSanitizer: Sendable {
                 guard listen == "127.0.0.1" || listen == "::1" else {
                     throw SanitizerError.forbiddenInboundListen(type: type, listen: listen)
                 }
+                if metadata.mixedProxyPort == nil,
+                   let port = integerPort(object["listen_port"]) {
+                    metadata.mixedProxyPort = port
+                }
+            } else if normalizedType == "tun" {
+                metadata.hasTUN = true
+                if metadata.tunInterfaceName == nil,
+                   let rawName = object["interface_name"] as? String {
+                    let name = rawName.trimmingCharacters(
+                        in: .whitespacesAndNewlines
+                    )
+                    if !name.isEmpty {
+                        metadata.tunInterfaceName = name
+                    }
+                }
             }
         }
+        return metadata
+    }
+
+    private static func integerPort(_ value: Any?) -> Int? {
+        let port: Int?
+        if let intValue = value as? Int {
+            port = intValue
+        } else if let number = value as? NSNumber {
+            port = number.intValue
+        } else {
+            port = nil
+        }
+        guard let port, (1...65535).contains(port) else {
+            return nil
+        }
+        return port
     }
 
     // MARK: - Recursive Security Scans

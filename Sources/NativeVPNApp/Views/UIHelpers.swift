@@ -19,11 +19,50 @@ enum UIMotion {
 }
 
 enum UIFormat {
+    private static let posixLocale = Locale(identifier: "en_US_POSIX")
+
     static func bytes(_ value: Int64) -> String {
-        ByteCountFormatter.string(
-            fromByteCount: max(0, value),
-            countStyle: .binary
-        )
+        let byteCount = max(0, value)
+        guard byteCount >= 1024 else {
+            return "\(byteCount) B"
+        }
+
+        let units = ["KB", "MB", "GB", "TB"]
+        let divisors: [Int64] = [
+            1_024,
+            1_048_576,
+            1_073_741_824,
+            1_099_511_627_776,
+        ]
+        var unitIndex: Int
+        switch byteCount {
+        case ..<1_048_576:
+            unitIndex = 0
+        case ..<1_073_741_824:
+            unitIndex = 1
+        case ..<1_099_511_627_776:
+            unitIndex = 2
+        default:
+            unitIndex = 3
+        }
+
+        let divisor = divisors[unitIndex]
+        let whole = byteCount / divisor
+        let remainder = byteCount % divisor
+        if whole < 10 {
+            let tenths = (remainder * 10 + divisor / 2) / divisor
+            let scaledWhole = whole + tenths / 10
+            let fraction = tenths % 10
+            if fraction == 0 {
+                return "\(scaledWhole) \(units[unitIndex])"
+            }
+            return "\(scaledWhole).\(fraction) \(units[unitIndex])"
+        }
+        let rounded = whole + (remainder * 2 >= divisor ? 1 : 0)
+        if rounded >= 1024, unitIndex + 1 < units.count {
+            return "1 \(units[unitIndex + 1])"
+        }
+        return "\(rounded) \(units[unitIndex])"
     }
 
     static func bytes(_ value: UInt64) -> String {
@@ -34,7 +73,7 @@ enum UIFormat {
         let megabytes = Double(value) / 1_048_576.0
         return String(
             format: "%.1f MB",
-            locale: Locale(identifier: "en_US_POSIX"),
+            locale: posixLocale,
             megabytes
         )
     }

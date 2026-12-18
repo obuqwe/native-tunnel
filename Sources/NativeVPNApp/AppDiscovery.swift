@@ -23,27 +23,39 @@ final class AppDiscovery: ObservableObject {
     @Published private(set) var isScanning = false
 
     private let iconCache = NSCache<NSString, NSImage>()
-    private var installedApps: [DiscoveredApp] = []
-    private var hasScannedInstalledApps = false
+    private var scanEpoch: UInt64 = 0
 
     init() {
-        iconCache.countLimit = 128
+        iconCache.countLimit = 64
+        iconCache.totalCostLimit = 1 * 1024 * 1024
     }
 
-    func refresh(force: Bool = false, language: AppLanguage = .auto) async {
-        guard !isScanning else { return }
+    func refresh(language: AppLanguage = .auto) async {
+        scanEpoch &+= 1
+        let epoch = scanEpoch
         isScanning = true
 
-        if force || !hasScannedInstalledApps {
-            installedApps = await Task.detached(priority: .utility) {
-                Self.scanInstalledApps()
-            }.value
-            hasScannedInstalledApps = true
+        let installedApps = await Task.detached(priority: .utility) {
+            Self.scanInstalledApps()
+        }.value
+
+        guard epoch == scanEpoch, !Task.isCancelled else {
+            if epoch == scanEpoch {
+                isScanning = false
+            }
+            return
         }
 
         let runningApps = Self.runningApps(language: language)
         apps = Self.merge(installed: installedApps, running: runningApps)
         isScanning = false
+    }
+
+    func clear() {
+        scanEpoch &+= 1
+        isScanning = false
+        apps.removeAll(keepingCapacity: false)
+        removeAllCachedIcons()
     }
 
     func cachedIcon(forPath path: String?, bundleID: String?) -> NSImage? {
@@ -58,22 +70,30 @@ final class AppDiscovery: ObservableObject {
         let key = cacheKey as NSString
         if let cached = iconCache.object(forKey: key) { return cached }
 
-        let sourcePath: String
-        if let path, !path.isEmpty, FileManager.default.fileExists(atPath: path) {
-            sourcePath = path
-        } else if let bundleID,
-                  let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) {
-            sourcePath = appURL.resolvingSymlinksInPath().standardizedFileURL.path
-        } else {
-            return nil
-        }
+        return autoreleasepool {
+            let sourcePath: String
+            if let path, !path.isEmpty, FileManager.default.fileExists(atPath: path) {
+                sourcePath = path
+            } else if let bundleID,
+                      let appURL = NSWorkspace.shared.urlForApplication(
+                          withBundleIdentifier: bundleID
+                      ) {
+                sourcePath = appURL.resolvingSymlinksInPath().standardizedFileURL.path
+            } else {
+                return nil
+            }
 
-        let fullSizeIcon = NSWorkspace.shared.icon(forFile: sourcePath)
-        guard let thumbnail = Self.makeThumbnail(from: fullSizeIcon, pixels: 32) else {
-            return nil
+            let fullSizeIcon = NSWorkspace.shared.icon(forFile: sourcePath)
+            guard let thumbnail = Self.makeThumbnail(from: fullSizeIcon, pixels: 32) else {
+                return nil
+            }
+            iconCache.setObject(
+                thumbnail,
+                forKey: key,
+                cost: 32 * 32 * 4
+            )
+            return thumbnail
         }
-        iconCache.setObject(thumbnail, forKey: key)
-        return thumbnail
     }
 
     func removeAllCachedIcons() {
@@ -154,38 +174,62 @@ final class AppDiscovery: ObservableObject {
                 includingPropertiesForKeys: [.isPackageKey, .isDirectoryKey],
                 options: [.skipsHiddenFiles, .skipsPackageDescendants]
             )
-            while let candidate = enumerator?.nextObject() as? URL {
+            while let candidate = autoreleasepool(invoking: {
+                enumerator?.nextObject() as? URL
+            }) {
                 guard candidate.pathExtension.lowercased() == "app" else { continue }
 
-                let resolved = candidate
-                    .resolvingSymlinksInPath()
-                    .standardizedFileURL
-                let normalizedPath = resolved.path.lowercased()
-                guard seenPaths.insert(normalizedPath).inserted else { continue }
+                autoreleasepool {
+                    let resolved = candidate
+                        .resolvingSymlinksInPath()
+                        .standardizedFileURL
+                    let normalizedPath = resolved.path.lowercased()
+                    guard seenPaths.insert(normalizedPath).inserted else {
+                        return
+                    }
 
-                let bundle = Bundle(url: resolved)
-                let info = bundle?.infoDictionary
-                let displayName = nonEmpty(info?["CFBundleDisplayName"] as? String)
-                    ?? nonEmpty(info?["CFBundleName"] as? String)
-                    ?? nonEmpty(bundle?.object(forInfoDictionaryKey: "CFBundleName") as? String)
-                    ?? resolved.deletingPathExtension().lastPathComponent
-                let executableName = nonEmpty(info?["CFBundleExecutable"] as? String)
-                let executablePath = executableName.map {
-                    resolved.appendingPathComponent("Contents/MacOS", isDirectory: true)
-                        .appendingPathComponent($0)
-                        .path
-                }
+                    let infoURL = resolved
+                        .appendingPathComponent("Contents", isDirectory: true)
+                        .appendingPathComponent("Info.plist", isDirectory: false)
+                    var info: [String: Any] = [:]
+                    if let data = try? Data(contentsOf: infoURL),
+                       let propertyList = try? PropertyListSerialization.propertyList(
+                           from: data,
+                           options: [],
+                           format: nil
+                       ),
+                       let dictionary = propertyList as? [String: Any] {
+                        info = dictionary
+                    }
 
-                discovered.append(
-                    DiscoveredApp(
-                        id: "bundle:\(normalizedPath)",
-                        name: displayName,
-                        bundleID: bundle?.bundleIdentifier,
-                        bundlePath: resolved.path,
-                        executablePath: executablePath,
-                        isRunning: false
+                    let displayName = nonEmpty(
+                        info["CFBundleDisplayName"] as? String
                     )
-                )
+                        ?? nonEmpty(info["CFBundleName"] as? String)
+                        ?? resolved.deletingPathExtension().lastPathComponent
+                    let executableName = nonEmpty(
+                        info["CFBundleExecutable"] as? String
+                    )
+                    let executablePath = executableName.map {
+                        resolved
+                            .appendingPathComponent("Contents/MacOS", isDirectory: true)
+                            .appendingPathComponent($0)
+                            .path
+                    }
+
+                    discovered.append(
+                        DiscoveredApp(
+                            id: "bundle:\(normalizedPath)",
+                            name: displayName,
+                            bundleID: nonEmpty(
+                                info["CFBundleIdentifier"] as? String
+                            ),
+                            bundlePath: resolved.path,
+                            executablePath: executablePath,
+                            isRunning: false
+                        )
+                    )
+                }
             }
         }
 

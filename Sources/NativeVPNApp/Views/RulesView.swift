@@ -47,6 +47,7 @@ struct RulesView: View {
 
     @State private var hostRuleEditor: HostRuleEditorRequest?
     @State private var ruleSetEditor: RuleSetEditorRequest?
+    @State private var showingExternalImportSheet = false
     @State private var quickAddInput = ""
     @State private var quickAddTarget: RouteTarget = .globalProxy
     @State private var quickAddError: String?
@@ -75,6 +76,29 @@ struct RulesView: View {
                     .background(Color.secondary.opacity(0.12))
                     .clipShape(Capsule())
                 Spacer()
+
+                if viewModel.canCompactHostRules {
+                    Button {
+                        viewModel.compactHostRules()
+                    } label: {
+                        Label(
+                            L10n.t("rules.compact", language),
+                            systemImage: "folder.badge.minus"
+                        )
+                    }
+                    .buttonStyle(HoverActionButtonStyle())
+                    .help(L10n.t("rules.compact_help", language))
+                }
+
+                Button {
+                    showingExternalImportSheet = true
+                } label: {
+                    Label(
+                        L10n.t("import.external.menu_title", language),
+                        systemImage: "square.and.arrow.down.on.square"
+                    )
+                }
+                .buttonStyle(HoverActionButtonStyle())
             }
             .padding(.horizontal, UISpacing.lg)
             .padding(.vertical, UISpacing.md)
@@ -136,6 +160,10 @@ struct RulesView: View {
                 existing: request.ruleSet,
                 language: language
             )
+                .environmentObject(viewModel)
+        }
+        .sheet(isPresented: $showingExternalImportSheet) {
+            ExternalImportSheet()
                 .environmentObject(viewModel)
         }
         .onAppear {
@@ -301,7 +329,7 @@ struct RulesView: View {
         if viewModel.config.hostRules.isEmpty {
             emptyRulesDropZone
         } else {
-            VStack(spacing: 0) {
+            LazyVStack(spacing: 0) {
                 ForEach(Array(viewModel.config.hostRules.enumerated()), id: \.element.id) { index, rule in
                     HostRuleRow(
                         ruleID: rule.id,
@@ -713,7 +741,8 @@ private struct HostRuleRow: View {
             Text("\(index + 1)")
                 .font(.caption.monospacedDigit().weight(.medium))
                 .foregroundStyle(.secondary)
-                .frame(width: 18, alignment: .trailing)
+                .lineLimit(1)
+                .frame(minWidth: 28, alignment: .trailing)
 
             Image(systemName: "line.3.horizontal")
                 .font(.caption.weight(.semibold))
@@ -748,6 +777,8 @@ private struct HostRuleRow: View {
                     Text(L10n.hostMatchKindName(rule.matchKind, language))
                         .font(.caption2)
                         .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .fixedSize()
                         .padding(.horizontal, 5)
                         .padding(.vertical, 1)
                         .background(Color.secondary.opacity(0.10))
@@ -755,12 +786,17 @@ private struct HostRuleRow: View {
                 }
 
                 if rule.values.count > 1 || rule.values.first != rule.name {
-                    Text(rule.values.joined(separator: ", "))
+                    let preview: String = {
+                        if rule.values.count <= 3 {
+                            return rule.values.joined(separator: ", ")
+                        }
+                        return rule.values.prefix(3).joined(separator: ", ") + " +\(rule.values.count - 3)"
+                    }()
+                    Text(preview)
                         .font(.caption.monospaced())
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                         .truncationMode(.middle)
-                        .help(rule.values.joined(separator: "\n"))
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -812,6 +848,7 @@ private struct HostRuleRow: View {
             }
             .frame(width: 118, alignment: .trailing)
         }
+        .frame(height: 44)
     }
 
     private var rowBackground: Color {
@@ -878,6 +915,13 @@ private struct RuleSetLibraryCard: View {
         )
     }
 
+    private var isHighMemoryRuleSet: Bool {
+        let normalizedTag = ruleSet.tag
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        return normalizedTag == "geosite-ads" || normalizedTag == "category-ads-all"
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 6) {
@@ -936,6 +980,24 @@ private struct RuleSetLibraryCard: View {
                     .background(Color.secondary.opacity(0.10))
                     .clipShape(RoundedRectangle(cornerRadius: 4))
                     .help(ruleSet.localFileName ?? ruleSet.remoteURL)
+
+                if isHighMemoryRuleSet {
+                    Label(
+                        L10n.t("rules.ruleset_ram_badge", language),
+                        systemImage: "exclamationmark.triangle.fill"
+                    )
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(Color.orange)
+                    .lineLimit(1)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Color.orange.opacity(0.12))
+                    .clipShape(Capsule())
+                    .help(L10n.t("rules.ruleset_ram_warning", language))
+                    .accessibilityLabel(
+                        L10n.t("rules.ruleset_ram_warning", language)
+                    )
+                }
 
                 Spacer(minLength: 4)
 

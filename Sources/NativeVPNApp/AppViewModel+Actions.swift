@@ -680,6 +680,7 @@ extension AppViewModel {
     }
 
     func removeAppRule(id: UUID) {
+        commitPendingAppRuleDomains(ruleID: id, reload: false)
         guard let index = config.appRules.firstIndex(where: { $0.id == id }) else {
             return
         }
@@ -713,7 +714,10 @@ extension AppViewModel {
         }
     }
 
-    func addAppRuleForConnection(_ connection: ClashConnection) {
+    func addAppRuleForConnection(
+        _ connection: ClashConnection,
+        target: RouteTarget = .globalProxy
+    ) {
         let metadata = connection.metadata
         let processPath = nonEmpty(metadata.processPath)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let processName = nonEmpty(metadata.process)?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -746,15 +750,29 @@ extension AppViewModel {
             return
         }
 
+        let targetLabel = targetSummary(target)
+        if let existingIndex = config.appRules.firstIndex(where: {
+            $0.matchType == matchType && $0.domainSuffixes.isEmpty
+        }) {
+            mutateConfig(reload: true) { config in
+                config.appRules[existingIndex].enabled = true
+                config.appRules[existingIndex].target = target
+            }
+            statusMessage = "\(L10n.t("tab.apps", language)): \(displayName) → \(targetLabel)"
+            return
+        }
+
         let rule = AppRule(
             enabled: true,
             displayName: displayName,
             bundleID: bundleID,
             iconPath: iconPath,
             matchType: matchType,
-            target: .globalProxy
+            target: target
         )
-        appendUniqueAppRule(rule)
+        if appendUniqueAppRule(rule) != nil {
+            statusMessage = "\(L10n.t("tab.apps", language)): \(displayName) → \(targetLabel)"
+        }
     }
 
     // MARK: - Host Rules
@@ -777,7 +795,8 @@ extension AppViewModel {
             if let index = config.hostRules.firstIndex(where: { $0.id == rule.id }) {
                 config.hostRules[index] = rule
             } else {
-                config.hostRules.append(rule)
+                let insertAt = Self.insertIndexForHostRule(rule, in: config.hostRules)
+                config.hostRules.insert(rule, at: insertAt)
             }
             syncRuleSetEnablement(in: &config, forTags: affectedRuleSetTags)
         }
@@ -934,7 +953,8 @@ extension AppViewModel {
             target: target
         )
         mutateConfig(reload: true) { config in
-            config.hostRules.append(rule)
+            let insertAt = Self.insertIndexForHostRule(rule, in: config.hostRules)
+            config.hostRules.insert(rule, at: insertAt)
         }
         let language = config.settings.effectiveLanguage
         statusMessage = matchKind == .ipCIDR
@@ -943,7 +963,10 @@ extension AppViewModel {
         return .added(rule.id)
     }
 
-    func addHostRuleForConnection(_ connection: ClashConnection) {
+    func addHostRuleForConnection(
+        _ connection: ClashConnection,
+        target: RouteTarget = .globalProxy
+    ) {
         let language = config.settings.effectiveLanguage
         guard let rawHost = nonEmpty(connection.metadata.host) else {
             errorMessage = L10n.t("error.connection_no_domain", language)
@@ -955,10 +978,14 @@ extension AppViewModel {
             return
         }
 
-        if config.hostRules.contains(where: {
+        if let existingIndex = config.hostRules.firstIndex(where: {
             $0.matchKind == .domain && $0.values.contains(host)
         }) {
-            statusMessage = L10n.format("status.domain_rule_exists", language, host)
+            mutateConfig(reload: true) { config in
+                config.hostRules[existingIndex].enabled = true
+                config.hostRules[existingIndex].target = target
+            }
+            statusMessage = "\(L10n.t("tab.rules", language)): \(host) → \(targetSummary(target))"
             return
         }
 
@@ -967,12 +994,181 @@ extension AppViewModel {
             name: host,
             matchKind: .domain,
             values: [host],
-            target: .globalProxy
+            target: target
         )
         mutateConfig(reload: true) { config in
-            config.hostRules.append(rule)
+            let insertAt = Self.insertIndexForHostRule(rule, in: config.hostRules)
+            config.hostRules.insert(rule, at: insertAt)
         }
-        statusMessage = L10n.format("status.domain_rule_added_for_host", language, host)
+        statusMessage = "\(L10n.t("tab.rules", language)): \(host) → \(targetSummary(target))"
+    }
+
+    /// Appends new host rules at the end of the list without silently jumping ahead of
+    /// existing specific rules or disabled rule-sets.
+    static func insertIndexForHostRule(_ rule: HostRule, in rules: [HostRule]) -> Int {
+        rules.count
+    }
+
+    /// Returns true when 2+ adjacent enabled non-ruleSet host rules share the same
+    /// (matchKind, target) and can be merged without changing first-match order.
+    var canCompactHostRules: Bool {
+        var previousKey: (HostMatchKind, RouteTarget)?
+        for rule in config.hostRules {
+            guard rule.enabled, rule.matchKind != .ruleSet else {
+                previousKey = nil
+                continue
+            }
+            if let prev = previousKey, prev.0 == rule.matchKind, prev.1 == rule.target {
+                return true
+            }
+            previousKey = (rule.matchKind, rule.target)
+        }
+        return false
+    }
+
+    /// Merges adjacent enabled non-ruleSet host rules with identical (matchKind, target)
+    /// into compact rule folders while strictly preserving first-match semantics.
+    func compactHostRules() {
+        guard canCompactHostRules else { return }
+        let language = config.settings.effectiveLanguage
+        let previousRules = config.hostRules
+
+        var finalRules: [HostRule] = []
+        var i = 0
+        while i < previousRules.count {
+            let rule = previousRules[i]
+            guard rule.enabled, rule.matchKind != .ruleSet else {
+                finalRules.append(rule)
+                i += 1
+                continue
+            }
+            var j = i + 1
+            while j < previousRules.count,
+                  previousRules[j].enabled,
+                  previousRules[j].matchKind == rule.matchKind,
+                  previousRules[j].target == rule.target {
+                j += 1
+            }
+            if j - i == 1 {
+                finalRules.append(rule)
+            } else {
+                var seen = Set<String>()
+                var values: [String] = []
+                for idx in i..<j {
+                    for v in previousRules[idx].values {
+                        let clean = v.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !clean.isEmpty else { continue }
+                        let norm = rule.matchKind == .domainRegex ? clean : clean.lowercased()
+                        if seen.insert(norm).inserted {
+                            values.append(clean)
+                        }
+                    }
+                }
+                if !values.isEmpty {
+                    let targetTitle = targetSummary(rule.target)
+                    let kindTitle = L10n.hostMatchKindName(rule.matchKind, language)
+                    let folder = HostRule(
+                        enabled: true,
+                        name: "\(targetTitle) — \(kindTitle) (\(values.count))",
+                        matchKind: rule.matchKind,
+                        values: values,
+                        target: rule.target
+                    )
+                    finalRules.append(folder)
+                }
+            }
+            i = j
+        }
+
+        guard finalRules.count < previousRules.count else { return }
+        mutateConfig(reload: true) { config in
+            config.hostRules = finalRules
+        }
+        let message = L10n.format(
+            "status.rules_compacted",
+            language,
+            String(previousRules.count),
+            String(finalRules.count)
+        )
+        registerUndo(message: message) { [weak self] in
+            guard let self, self.config.hostRules == finalRules else { return }
+            self.mutateConfig(reload: true) { config in
+                config.hostRules = previousRules
+            }
+        }
+    }
+
+    func targetSummary(_ target: RouteTarget) -> String {
+        let language = config.settings.effectiveLanguage
+        switch target {
+        case .direct:
+            return L10n.t("route.direct", language)
+        case .block:
+            return L10n.t("route.block", language)
+        case .globalProxy:
+            return L10n.t("route.globalProxy", language)
+        case .subscriptionAuto(let subID):
+            let name = config.subscriptions.first(where: { $0.id == subID })?.name ?? "Auto"
+            return "\(name) (Auto)"
+        case .subscriptionSelect(let subID):
+            return config.subscriptions.first(where: { $0.id == subID })?.name ?? "Subscription"
+        case .specificServer(_, let nodeKey, _):
+            return nodeKey.split(separator: "|").last.map(String.init) ?? nodeKey
+        }
+    }
+
+    // MARK: - External App & Config Import
+
+    func applyExternalImport(
+        preview: ExternalImportPreview,
+        selection: ExternalImportSelection
+    ) -> ExternalImportApplySummary {
+        let existingSubIDs = Set(config.subscriptions.map(\.id))
+        var summary = ExternalImportApplySummary(
+            addedSubscriptions: 0,
+            addedNodes: 0,
+            addedHostRules: 0,
+            addedAppRules: 0,
+            skippedDuplicates: 0
+        )
+
+        mutateConfig(reload: true) { config in
+            summary = ExternalConfigImporter.apply(
+                preview: preview,
+                selection: selection,
+                to: &config
+            )
+        }
+        pruneStalePingResults()
+
+        let language = config.settings.effectiveLanguage
+        if summary.totalAdded == 0 {
+            statusMessage = L10n.t("import.external.nothing_added", language)
+        } else {
+            statusMessage = L10n.format(
+                "import.external.summary",
+                language,
+                String(summary.addedSubscriptions),
+                String(summary.addedNodes),
+                String(summary.addedHostRules),
+                String(summary.addedAppRules)
+            )
+        }
+
+        // Automatically fetch newly imported remote subscriptions in the background
+        let newRemoteSubs = config.subscriptions.filter {
+            !existingSubIDs.contains($0.id) && $0.url != nil
+        }
+        if !newRemoteSubs.isEmpty {
+            Task { [weak self] in
+                guard let self else { return }
+                for sub in newRemoteSubs {
+                    await self.updateSubscription(id: sub.id)
+                }
+            }
+        }
+
+        return summary
     }
 
     // MARK: - Rule-Sets
@@ -1241,14 +1437,14 @@ extension AppViewModel {
 
     func loadCompiledConfigPreview() {
         do {
-            let runtime = try compileRuntime(mode: config.settings.tunnelMode)
-            let object = try JSONSerialization.jsonObject(with: runtime.compiled.jsonData)
+            let compilation = try compileRuntime(mode: config.settings.tunnelMode)
+            let object = try JSONSerialization.jsonObject(with: compilation.compiled.jsonData)
             let prettyData = try JSONSerialization.data(
                 withJSONObject: object,
                 options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
             )
             compiledConfigPreview = String(data: prettyData, encoding: .utf8) ?? ""
-            compileWarnings = runtime.compiled.warnings
+            compileWarnings = compilation.compiled.warnings
         } catch {
             compiledConfigPreview = L10n.format(
                 "preview.compile_error",
@@ -1316,6 +1512,7 @@ extension AppViewModel {
             isBulkMutating = true
             config = decoded
             isBulkMutating = false
+            pruneStalePingResults()
             didMigrateEnabledRuleSetsToHostRules = false
             saveConfigNow()
             compileWarnings = []

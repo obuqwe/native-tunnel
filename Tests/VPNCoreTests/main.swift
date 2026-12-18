@@ -19,4 +19,7 @@ runCompilerAndSanitizerTests(t)
 print("\n[Kill Switch & IPC Compatibility Tests]")
 runKillSwitchProtocolTests(t)
 
+print("\n[External Config Importer Tests]")
+runExternalImportTests(t)
+
 t.finish()

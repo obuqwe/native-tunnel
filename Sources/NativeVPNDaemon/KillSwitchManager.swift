@@ -219,6 +219,7 @@ final class KillSwitchManager: @unchecked Sendable {
 
         stateLock.lock()
         enableToken = nil
+        resolutionCache.removeAll(keepingCapacity: false)
         if cleared {
             active = false
         }
@@ -263,7 +264,7 @@ final class KillSwitchManager: @unchecked Sendable {
                   seenAddresses.insert(address).inserted else {
                 continue
             }
-            lines.append("pass quick to \(address)")
+            lines.append("pass quick to \(address) user root")
         }
 
         lines.append("block drop out quick all")

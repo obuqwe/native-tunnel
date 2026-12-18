@@ -362,48 +362,50 @@ final class DaemonServer: @unchecked Sendable {
     private func handleClient(fd: Int32) {
         defer { Darwin.close(fd) }
 
-        do {
-            let frame = try IPCFraming.readFrame(from: fd)
-            let request: DaemonRequest
+        autoreleasepool {
             do {
-                request = try JSONDecoder().decode(
-                    DaemonRequest.self,
-                    from: frame
-                )
+                let frame = try IPCFraming.readFrame(from: fd)
+                let request: DaemonRequest
+                do {
+                    request = try JSONDecoder().decode(
+                        DaemonRequest.self,
+                        from: frame
+                    )
+                } catch {
+                    writeResponse(
+                        .error(
+                            code: "invalid_request",
+                            message: "Invalid IPC request: \(error.localizedDescription)"
+                        ),
+                        to: fd
+                    )
+                    return
+                }
+
+                let response = response(for: request)
+                writeResponse(response, to: fd)
+            } catch let error as IPCFramingError {
+                switch error {
+                case .payloadTooLarge, .invalidFrameLength:
+                    writeResponse(
+                        .error(
+                            code: "invalid_frame",
+                            message: error.localizedDescription
+                        ),
+                        to: fd
+                    )
+                case .unexpectedEOF, .posixError:
+                    break
+                }
             } catch {
                 writeResponse(
                     .error(
-                        code: "invalid_request",
-                        message: "Invalid IPC request: \(error.localizedDescription)"
+                        code: "internal_error",
+                        message: Self.clip(error.localizedDescription)
                     ),
                     to: fd
                 )
-                return
             }
-
-            let response = response(for: request)
-            writeResponse(response, to: fd)
-        } catch let error as IPCFramingError {
-            switch error {
-            case .payloadTooLarge, .invalidFrameLength:
-                writeResponse(
-                    .error(
-                        code: "invalid_frame",
-                        message: error.localizedDescription
-                    ),
-                    to: fd
-                )
-            case .unexpectedEOF, .posixError:
-                break
-            }
-        } catch {
-            writeResponse(
-                .error(
-                    code: "internal_error",
-                    message: Self.clip(error.localizedDescription)
-                ),
-                to: fd
-            )
         }
     }
 

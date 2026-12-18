@@ -33,6 +33,11 @@ public func runCompilerAndSanitizerTests(_ t: TestRunner) {
         try t.expectEqual(tun["auto_route"] as? Bool, true)
         try t.expectEqual(tun["strict_route"] as? Bool, true)
         try t.expectEqual(tun["stack"] as? String, "system")
+        try t.expectEqual(tun["mtu"] as? Int, 4064)
+        try t.expectEqual(tun["udp_timeout"] as? String, "2m")
+
+        let log = try requireDictionary(json["log"], "log")
+        try t.expectEqual(log["level"] as? String, "warn")
 
         let mixed = try requireValue(inbounds.first(where: { $0["type"] as? String == "mixed" }), "mixed inbound")
         try t.expectEqual(mixed["tag"] as? String, "mixed-in")
@@ -58,20 +63,25 @@ public func runCompilerAndSanitizerTests(_ t: TestRunner) {
         try t.expectEqual(remoteDNS["server"] as? String, "1.1.1.1")
         try t.expectEqual(remoteDNS["server_port"] as? Int, 443)
         try t.expectEqual(remoteDNS["path"] as? String, "/dns-query")
-        try t.expectEqual(remoteDNS["detour"] as? String, "global-proxy")
+        try t.expectEqual(remoteDNS["detour"] as? String, "vpn-outbound")
         let remoteTLS = try requireDictionary(remoteDNS["tls"], "dns-remote.tls")
         try t.expectEqual(remoteTLS["enabled"] as? Bool, true)
         try t.expectEqual(remoteTLS["alpn"] as? [String], ["h2"])
 
         let fakeIPDNS = try requireValue(dnsByTag["dns-fakeip"], "dns-fakeip")
         try t.expectEqual(fakeIPDNS["type"] as? String, "fakeip")
-        try t.expectEqual(fakeIPDNS["inet4_range"] as? String, "198.18.0.0/15")
-        try t.expectEqual(fakeIPDNS["inet6_range"] as? String, "fc00::/18")
+        try t.expectEqual(fakeIPDNS["inet4_range"] as? String, "198.18.0.0/16")
+        try t.expectEqual(fakeIPDNS["inet6_range"] as? String, "fc00::/113")
 
         let dnsRules = try dictionaryArray(dns["rules"], "dns.rules")
         try t.expect(!dnsRules.isEmpty)
-        let bypassRule = dnsRules[0]
-        try t.expectEqual(bypassRule["server"] as? String, "dns-direct")
+        let bypassRule = try requireValue(
+            dnsRules.first(where: {
+                ($0["domain_suffix"] as? [String])?.contains("captive.apple.com") == true
+            }),
+            "fakeIPBypassDomains rule"
+        )
+        try t.expectEqual(bypassRule["server"] as? String, "dns-remote")
         try t.expectEqual(bypassRule["action"] as? String, "route")
         let bypassSuffixes = try requireValue(bypassRule["domain_suffix"] as? [String], "bypass domain_suffix")
         try t.expect(bypassSuffixes.contains("local"))
@@ -414,13 +424,23 @@ public func runCompilerAndSanitizerTests(_ t: TestRunner) {
 
         // Services and experimental
         let services = try dictionaryArray(json["services"], "services")
-        try t.expectEqual(services.count, 1)
-        try t.expectEqual(services[0]["type"] as? String, "oom-killer")
-        try t.expectEqual(services[0]["tag"] as? String, "oom-killer")
-        try t.expectEqual(services[0]["memory_limit"] as? String, "96MB")
-        try t.expectEqual(services[0]["safety_margin"] as? String, "16MB")
-        try t.expectEqual(services[0]["min_interval"] as? String, "250ms")
-        try t.expectEqual(services[0]["max_interval"] as? String, "5s")
+        try t.expect(
+            services.isEmpty,
+            "services must not include oom-killer on darwin without cgo"
+        )
+
+        let lx = try requireDictionary(json["lx"], "lx")
+        let lxWG = try requireDictionary(lx["wg"], "lx.wg")
+        let lxIdle = try requireDictionary(lxWG["idle"], "lx.wg.idle")
+        try t.expectEqual(lxIdle["suspend"] as? String, "30s")
+        try t.expectEqual(lxIdle["suspend_reachable"] as? String, "5m")
+        try t.expectEqual(lxIdle["teardown"] as? String, "10m")
+        try t.expectEqual(lxIdle["lazy_build"] as? Bool, true)
+        try t.expectEqual(lxIdle["build_max"] as? Int, 4)
+        try t.expectEqual(lxIdle["build_overflow"] as? String, "wait")
+        let lxBuffers = try requireDictionary(lxWG["buffers"], "lx.wg.buffers")
+        try t.expectEqual(lxBuffers["read_datagram_count"] as? Int, 16)
+        try t.expectEqual(lxBuffers["send_by_mtu"] as? Bool, true)
 
         let experimental = try requireDictionary(json["experimental"], "experimental")
         let clashAPI = try requireDictionary(experimental["clash_api"], "clash_api")
@@ -441,6 +461,174 @@ public func runCompilerAndSanitizerTests(_ t: TestRunner) {
             checkResult.status,
             0,
             "sing-box check failed:\n\(checkResult.output)"
+        )
+
+    }
+
+    t.test("SingBoxConfigCompiler: memory tuning fields and FakeIP cache flags") {
+        let fixture = try makeCompilerFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.tempDirectory) }
+
+        let tunCompiled = try SingBoxConfigCompiler.compile(
+            config: fixture.config,
+            clashAPISecret: fixture.clashSecret,
+            cacheFilePath: fixture.cacheFilePath,
+            ruleSetsDirectory: fixture.ruleSetsDirectory.path
+        )
+        let tunJSON = try parseJSONObject(tunCompiled.jsonData)
+        let tunInbounds = try dictionaryArray(
+            tunJSON["inbounds"],
+            "tun inbounds"
+        )
+        let tun = try requireValue(
+            tunInbounds.first(where: { $0["type"] as? String == "tun" }),
+            "tun inbound"
+        )
+        try t.expectEqual(tun["mtu"] as? Int, 4064)
+        try t.expectEqual(tun["udp_timeout"] as? String, "2m")
+
+        let tunLog = try requireDictionary(tunJSON["log"], "tun log")
+        try t.expectEqual(tunLog["level"] as? String, "warn")
+
+        let tunDNS = try requireDictionary(tunJSON["dns"], "tun dns")
+        let tunDNSServers = try dictionaryArray(
+            tunDNS["servers"],
+            "tun dns.servers"
+        )
+        let fakeIP = try requireValue(
+            tunDNSServers.first(where: { $0["tag"] as? String == "dns-fakeip" }),
+            "dns-fakeip"
+        )
+        try t.expectEqual(fakeIP["inet4_range"] as? String, "198.18.0.0/16")
+        try t.expectEqual(fakeIP["inet6_range"] as? String, "fc00::/113")
+
+        let tunExperimental = try requireDictionary(
+            tunJSON["experimental"],
+            "tun experimental"
+        )
+        let tunCache = try requireDictionary(
+            tunExperimental["cache_file"],
+            "tun cache_file"
+        )
+        try t.expectEqual(tunCache["store_fakeip"] as? Bool, true)
+
+        let tunCheck = try runSingBoxCheck(
+            jsonData: tunCompiled.jsonData,
+            temporaryDirectory: fixture.tempDirectory
+        )
+        try t.expectEqual(
+            tunCheck.status,
+            0,
+            "sing-box check failed for P1 tuning fields:\n\(tunCheck.output)"
+        )
+
+        var systemProxyConfig = fixture.config
+        systemProxyConfig.settings.tunnelMode = .systemProxy
+        let systemProxyCompiled = try SingBoxConfigCompiler.compile(
+            config: systemProxyConfig,
+            clashAPISecret: fixture.clashSecret,
+            cacheFilePath: fixture.cacheFilePath,
+            ruleSetsDirectory: fixture.ruleSetsDirectory.path
+        )
+        let systemProxyJSON = try parseJSONObject(systemProxyCompiled.jsonData)
+        let systemProxyExperimental = try requireDictionary(
+            systemProxyJSON["experimental"],
+            "systemProxy experimental"
+        )
+        let systemProxyCache = try requireDictionary(
+            systemProxyExperimental["cache_file"],
+            "systemProxy cache_file"
+        )
+        try t.expectEqual(systemProxyCache["store_fakeip"] as? Bool, false)
+
+        let systemProxyCheck = try runSingBoxCheck(
+            jsonData: systemProxyCompiled.jsonData,
+            temporaryDirectory: fixture.tempDirectory
+        )
+        try t.expectEqual(
+            systemProxyCheck.status,
+            0,
+            "sing-box check failed for systemProxy cache flags:\n\(systemProxyCheck.output)"
+        )
+    }
+
+    t.test("SingBoxConfigCompiler: lx.wg idle and buffers require endpoints") {
+        let tempDirectory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: tempDirectory) }
+
+        let subscriptionID = UUID(
+            uuidString: "89898989-8989-4989-8989-898989898989"
+        )!
+        let node = ServerNode(
+            name: "WireGuard LX",
+            proto: .wireguard,
+            server: "192.0.2.50",
+            port: 51820,
+            wireGuard: WireGuardConfig(
+                privateKey: "usPnwgHGqzDYkuwUcDe4nXqj6ZyxL3g0uNwwcsSjqcs=",
+                peerPublicKey: "xlTvw9l0d9JrgoGuqTNIcl4MCnEa/MSeC52DrCHxw3A=",
+                preSharedKey: "hHv0e7RbIHsa1BgrTXOXC4JqCGzCDPTwMQDQzG/x10s=",
+                localAddresses: ["10.66.66.2/32"],
+                mtu: 1280,
+                reserved: [1, 2, 3]
+            )
+        )
+        let config = NativeVPNConfig(
+            settings: AppSettings(
+                tunnelMode: .systemProxy,
+                routingMode: .rule,
+                defaultUnmatchedDirect: true,
+                mixedProxyPort: 2084,
+                clashAPIPort: 19094
+            ),
+            subscriptions: [
+                Subscription(
+                    id: subscriptionID,
+                    name: "WireGuard LX",
+                    enabled: true,
+                    nodes: [node]
+                ),
+            ],
+            activeGlobalTarget: .subscriptionSelect(
+                subscriptionID: subscriptionID
+            )
+        )
+
+        let compiled = try SingBoxConfigCompiler.compile(
+            config: config,
+            clashAPISecret: "wg-lx-secret",
+            cacheFilePath: tempDirectory.appendingPathComponent("cache.db").path,
+            ruleSetsDirectory: tempDirectory.path
+        )
+        let json = try parseJSONObject(compiled.jsonData)
+        let endpoints = try dictionaryArray(json["endpoints"], "endpoints")
+        try t.expectEqual(endpoints.count, 1)
+
+        let lx = try requireDictionary(json["lx"], "lx")
+        let wg = try requireDictionary(lx["wg"], "lx.wg")
+        let idle = try requireDictionary(wg["idle"], "lx.wg.idle")
+        try t.expectEqual(idle["suspend"] as? String, "30s")
+        try t.expectEqual(idle["suspend_reachable"] as? String, "5m")
+        try t.expectEqual(idle["teardown"] as? String, "10m")
+        try t.expectEqual(idle["lazy_build"] as? Bool, true)
+        try t.expectEqual(idle["build_max"] as? Int, 4)
+        try t.expectEqual(idle["build_overflow"] as? String, "wait")
+
+        let buffers = try requireDictionary(
+            wg["buffers"],
+            "lx.wg.buffers"
+        )
+        try t.expectEqual(buffers["read_datagram_count"] as? Int, 16)
+        try t.expectEqual(buffers["send_by_mtu"] as? Bool, true)
+
+        let checkResult = try runSingBoxCheck(
+            jsonData: compiled.jsonData,
+            temporaryDirectory: tempDirectory
+        )
+        try t.expectEqual(
+            checkResult.status,
+            0,
+            "sing-box check failed for lx config:\n\(checkResult.output)"
         )
     }
 
@@ -493,6 +681,10 @@ public func runCompilerAndSanitizerTests(_ t: TestRunner) {
 
         let endpoints = try dictionaryArray(json["endpoints"], "endpoints")
         try t.expect(endpoints.isEmpty, "systemProxy config must not compile endpoints")
+        try t.expect(
+            json["lx"] == nil,
+            "lx configuration must be omitted when there are no endpoints"
+        )
 
         let dns = try requireDictionary(json["dns"], "dns")
         let servers = try dictionaryArray(dns["servers"], "dns.servers")
@@ -524,7 +716,7 @@ public func runCompilerAndSanitizerTests(_ t: TestRunner) {
 
         let experimental = try requireDictionary(json["experimental"], "experimental")
         let cacheFile = try requireDictionary(experimental["cache_file"], "cache_file")
-        try t.expectEqual(cacheFile["store_fakeip"] as? Bool, true)
+        try t.expectEqual(cacheFile["store_fakeip"] as? Bool, false)
 
         let checkResult = try runSingBoxCheck(
             jsonData: compiled.jsonData,
@@ -535,6 +727,7 @@ public func runCompilerAndSanitizerTests(_ t: TestRunner) {
             0,
             "sing-box check failed:\n\(checkResult.output)"
         )
+
     }
 
     t.test("SingBoxConfigCompiler: urltest uses configured ping URL and safe fallbacks") {
@@ -835,6 +1028,182 @@ public func runCompilerAndSanitizerTests(_ t: TestRunner) {
         )
     }
 
+    t.test("SingBoxConfigCompiler: local .srs cache is scoped to the remote URL hash") {
+        let tempDirectory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: tempDirectory) }
+
+        let ruleSetsDirectory = tempDirectory.appendingPathComponent(
+            "rulesets",
+            isDirectory: true
+        )
+        try FileManager.default.createDirectory(
+            at: ruleSetsDirectory,
+            withIntermediateDirectories: true
+        )
+
+        let subscriptionID = UUID(
+            uuidString: "90909090-9090-4090-8090-909090909090"
+        )!
+        let node = ServerNode(
+            name: "Local Rule Set Node",
+            proto: .http,
+            server: "198.51.100.60",
+            port: 8080,
+            password: "local-srs-password",
+            username: "local-srs"
+        )
+        let originalURL = "https://example.invalid/geosite-local.srs"
+        let changedURL = "https://example.invalid/geosite-local-v2.srs"
+        let ruleSet = RuleSetDefinition(
+            tag: "geosite-local",
+            displayName: "Local SRS",
+            remoteURL: originalURL,
+            enabled: true,
+            target: .direct
+        )
+        let config = NativeVPNConfig(
+            settings: AppSettings(
+                tunnelMode: .systemProxy,
+                routingMode: .rule,
+                defaultUnmatchedDirect: true,
+                mixedProxyPort: 2085,
+                clashAPIPort: 19095
+            ),
+            subscriptions: [
+                Subscription(
+                    id: subscriptionID,
+                    name: "Local SRS",
+                    enabled: true,
+                    nodes: [node]
+                ),
+            ],
+            activeGlobalTarget: .subscriptionSelect(
+                subscriptionID: subscriptionID
+            ),
+            ruleSets: [ruleSet]
+        )
+
+        func compileRuleSets(remoteURL: String) throws -> [String: Any] {
+            var updatedConfig = config
+            updatedConfig.ruleSets[0].remoteURL = remoteURL
+            let compiled = try SingBoxConfigCompiler.compile(
+                config: updatedConfig,
+                clashAPISecret: "local-srs-secret",
+                cacheFilePath: tempDirectory.appendingPathComponent("cache.db").path,
+                ruleSetsDirectory: ruleSetsDirectory.path
+            )
+            let json = try parseJSONObject(compiled.jsonData)
+            let route = try requireDictionary(json["route"], "route")
+            let dictionaries = try dictionaryArray(
+                route["rule_set"],
+                "route.rule_set"
+            )
+            let dictionary = try requireValue(
+                dictionaries.first(where: {
+                    ($0["tag"] as? String) == "geosite-local"
+                }),
+                "geosite-local rule set"
+            )
+            return [
+                "compiled": compiled,
+                "json": json,
+                "ruleSet": dictionary,
+            ]
+        }
+
+        let srsData = try requireValue(
+            Data(
+                base64Encoded: "U1JTAnjaYmRgYmBkAAMBCINx1apVPLn5yXqpOQW5iRWpXP8ZAAEAAP//TcwHgw=="
+            ),
+            "valid SRS fixture"
+        )
+
+        // A legacy un-hashed <tag>.srs file must never override the configured URL.
+        let staleUnhashedURL = ruleSetsDirectory.appendingPathComponent(
+            "geosite-local.srs"
+        )
+        try srsData.write(to: staleUnhashedURL, options: .atomic)
+
+        let remoteCompiled = try compileRuleSets(remoteURL: originalURL)
+        let remoteRuleSet = try requireDictionary(
+            remoteCompiled["ruleSet"],
+            "remote rule set"
+        )
+        try t.expectEqual(remoteRuleSet["type"] as? String, "remote")
+        try t.expectEqual(remoteRuleSet["url"] as? String, originalURL)
+
+        let originalFileName = try requireValue(
+            SingBoxConfigCompiler.cachedRemoteRuleSetFileName(
+                tag: "geosite-local",
+                remoteURL: originalURL
+            ),
+            "hash-scoped rule-set filename"
+        )
+        try t.expect(
+            originalFileName.hasPrefix("geosite-local-")
+                && originalFileName.hasSuffix(".srs"),
+            "cache filename must contain tag and URL hash"
+        )
+        let cachedOriginalURL = ruleSetsDirectory.appendingPathComponent(
+            originalFileName
+        )
+        try srsData.write(to: cachedOriginalURL, options: .atomic)
+
+        let localCompiled = try compileRuleSets(remoteURL: originalURL)
+        let localRuleSet = try requireDictionary(
+            localCompiled["ruleSet"],
+            "local rule set"
+        )
+        try t.expectEqual(localRuleSet["type"] as? String, "local")
+        try t.expectEqual(localRuleSet["format"] as? String, "binary")
+        try t.expectEqual(localRuleSet["path"] as? String, cachedOriginalURL.path)
+
+        let changedURLCompiled = try compileRuleSets(remoteURL: changedURL)
+        let changedRuleSet = try requireDictionary(
+            changedURLCompiled["ruleSet"],
+            "rule set after URL change"
+        )
+        try t.expectEqual(
+            changedRuleSet["type"] as? String,
+            "remote",
+            "changed remoteURL must not reuse the old URL-scoped cache"
+        )
+        try t.expectEqual(changedRuleSet["url"] as? String, changedURL)
+        let changedFileName = try requireValue(
+            SingBoxConfigCompiler.cachedRemoteRuleSetFileName(
+                tag: "geosite-local",
+                remoteURL: changedURL
+            ),
+            "changed rule-set filename"
+        )
+        try t.expect(
+            changedFileName != originalFileName,
+            "different remote URLs must produce different cache filenames"
+        )
+
+        let compiled = try requireValue(
+            localCompiled["compiled"] as? CompiledSingBoxConfig,
+            "local compiled config"
+        )
+        let checkResult = try runSingBoxCheck(
+            jsonData: compiled.jsonData,
+            temporaryDirectory: tempDirectory
+        )
+        try t.expectEqual(
+            checkResult.status,
+            0,
+            "sing-box check failed for local .srs:\n\(checkResult.output)"
+        )
+    }
+
+    t.test("CoreMemoryPolicy: soft GOMEMLIMIT stays below the clamped RAM limit") {
+        try t.expectEqual(CoreMemoryPolicy.clampedMemoryLimitMB(1), 32)
+        try t.expectEqual(CoreMemoryPolicy.softGoMemoryLimitMiB(for: 32), 24)
+        try t.expectEqual(CoreMemoryPolicy.softGoMemoryLimitMiB(for: 64), 48)
+        try t.expectEqual(CoreMemoryPolicy.softGoMemoryLimitMiB(for: 96), 72)
+        try t.expectEqual(CoreMemoryPolicy.softGoMemoryLimitMiB(for: 128), 96)
+    }
+
     t.test("SingBoxConfigCompiler: globalProxy fallback uses selected/first subscription without urltest") {
         let tempDirectory = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: tempDirectory) }
@@ -995,6 +1364,284 @@ public func runCompilerAndSanitizerTests(_ t: TestRunner) {
             0,
             "sing-box check failed:\n\(checkResult.output)"
         )
+    }
+
+    t.test("SingBoxConfigCompiler: missing specificServer without fallback blocks traffic") {
+        let tempDirectory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: tempDirectory) }
+
+        let subscriptionID = UUID(
+            uuidString: "89898989-8989-4898-8989-898989898989"
+        )!
+        let existingNode = ServerNode(
+            name: "Existing HTTP",
+            proto: .http,
+            server: "198.51.100.89",
+            port: 8080,
+            password: "existing",
+            username: "existing"
+        )
+        let missingNodeKey = "removed-server-node-key"
+        let config = NativeVPNConfig(
+            settings: AppSettings(
+                tunnelMode: .systemProxy,
+                routingMode: .rule,
+                defaultUnmatchedDirect: false,
+                mixedProxyPort: 2084,
+                clashAPIPort: 19094
+            ),
+            subscriptions: [
+                Subscription(
+                    id: subscriptionID,
+                    name: "Changed Subscription",
+                    enabled: true,
+                    nodes: [existingNode]
+                ),
+            ],
+            activeGlobalTarget: .specificServer(
+                subscriptionID: subscriptionID,
+                nodeKey: missingNodeKey,
+                fallbackToSubAuto: false
+            ),
+            appRules: [
+                AppRule(
+                    displayName: "Existing specific server",
+                    matchType: .processName("existing-specific"),
+                    target: .specificServer(
+                        subscriptionID: subscriptionID,
+                        nodeKey: existingNode.nodeKey,
+                        fallbackToSubAuto: false
+                    )
+                ),
+                AppRule(
+                    displayName: "Removed specific server",
+                    matchType: .processName("removed-specific"),
+                    target: .specificServer(
+                        subscriptionID: subscriptionID,
+                        nodeKey: missingNodeKey,
+                        fallbackToSubAuto: false
+                    )
+                ),
+            ]
+        )
+
+        let compiled = try SingBoxConfigCompiler.compile(
+            config: config,
+            clashAPISecret: "missing-specific-secret",
+            cacheFilePath: tempDirectory.appendingPathComponent("cache.db").path,
+            ruleSetsDirectory: tempDirectory.path
+        )
+        let json = try parseJSONObject(compiled.jsonData)
+        let outbounds = try dictionaryArray(json["outbounds"], "outbounds")
+        let globalProxy = try requireValue(
+            outbounds.first(where: { $0["tag"] as? String == "global-proxy" }),
+            "global-proxy"
+        )
+        let members = try requireValue(
+            globalProxy["outbounds"] as? [String],
+            "global-proxy members"
+        )
+        try t.expectEqual(globalProxy["default"] as? String, "block")
+        try t.expect(members.contains("block"), "global-proxy must include the block outbound")
+        try t.expect(
+            !members.contains("direct"),
+            "missing selected server must not expose direct as a global-proxy route"
+        )
+        let blockOutbound = try requireValue(
+            outbounds.first(where: { $0["tag"] as? String == "block" }),
+            "block outbound"
+        )
+        try t.expectEqual(blockOutbound["type"] as? String, "block")
+
+        let route = try requireDictionary(json["route"], "route")
+        try t.expectEqual(route["final"] as? String, "global-proxy")
+        let rules = try dictionaryArray(route["rules"], "route.rules")
+        let existingRule = try requireValue(
+            rules.first(where: {
+                ($0["process_name"] as? [String]) == ["existing-specific"]
+            }),
+            "existing server rule"
+        )
+        let existingTag = try requireValue(
+            compiled.outboundTagsByNodeKey[existingNode.nodeKey],
+            "existing server tag"
+        )
+        try t.expectEqual(existingRule["outbound"] as? String, existingTag)
+
+        let removedRule = try requireValue(
+            rules.first(where: {
+                ($0["process_name"] as? [String]) == ["removed-specific"]
+            }),
+            "removed server rule"
+        )
+        try t.expectEqual(removedRule["action"] as? String, "reject")
+        try t.expect(
+            removedRule["outbound"] == nil,
+            "missing specificServer must reject instead of routing direct"
+        )
+        try t.expect(
+            compiled.warnings.contains(where: {
+                $0.contains(missingNodeKey) && $0.contains("blocking traffic")
+            }),
+            "compiler must emit an explicit warning for the blocked route"
+        )
+
+        let checkResult = try runSingBoxCheck(
+            jsonData: compiled.jsonData,
+            temporaryDirectory: tempDirectory
+        )
+        try t.expectEqual(
+            checkResult.status,
+            0,
+            "sing-box check failed:\n\(checkResult.output)"
+        )
+
+        var blockedOnlyConfig = config
+        blockedOnlyConfig.appRules = [
+            AppRule(
+                displayName: "Only removed server",
+                matchType: .processName("only-removed-specific"),
+                target: .specificServer(
+                    subscriptionID: subscriptionID,
+                    nodeKey: missingNodeKey,
+                    fallbackToSubAuto: false
+                )
+            ),
+        ]
+        let blockedOnlyCompiled = try SingBoxConfigCompiler.compile(
+            config: blockedOnlyConfig,
+            clashAPISecret: "blocked-only-secret",
+            cacheFilePath: tempDirectory.appendingPathComponent("blocked-cache.db").path,
+            ruleSetsDirectory: tempDirectory.path
+        )
+        let blockedOnlyJSON = try parseJSONObject(blockedOnlyCompiled.jsonData)
+        let blockedOnlyOutbounds = try dictionaryArray(
+            blockedOnlyJSON["outbounds"],
+            "outbounds"
+        )
+        let blockedOnlyGlobal = try requireValue(
+            blockedOnlyOutbounds.first(where: {
+                ($0["tag"] as? String) == "global-proxy"
+            }),
+            "blocked-only global-proxy"
+        )
+        try t.expectEqual(blockedOnlyGlobal["default"] as? String, "block")
+        try t.expectEqual(
+            blockedOnlyGlobal["outbounds"] as? [String],
+            ["block"],
+            "without any compiled server, global-proxy must fail closed through block"
+        )
+        let blockedOnlyDNS = try requireDictionary(
+            blockedOnlyJSON["dns"],
+            "blocked-only dns"
+        )
+        let blockedOnlyDNSServers = try dictionaryArray(
+            blockedOnlyDNS["servers"],
+            "blocked-only dns.servers"
+        )
+        let blockedOnlyRemoteDNS = try requireValue(
+            blockedOnlyDNSServers.first(where: {
+                ($0["tag"] as? String) == "dns-remote"
+            }),
+            "blocked-only dns-remote"
+        )
+        try t.expectEqual(
+            blockedOnlyRemoteDNS["detour"] as? String,
+            "vpn-outbound",
+            "remote DNS must not leak direct when the selected server is missing"
+        )
+        let blockedOnlyCheck = try runSingBoxCheck(
+            jsonData: blockedOnlyCompiled.jsonData,
+            temporaryDirectory: tempDirectory
+        )
+        try t.expectEqual(
+            blockedOnlyCheck.status,
+            0,
+            "sing-box check failed for fail-closed config:\n\(blockedOnlyCheck.output)"
+        )
+    }
+
+    t.test("SingBoxConfigCompiler: fail-closed for unresolved Auto/Select/Fallback, malformed VLESS, and local remoteDNS") {
+        let tempDirectory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("nativevpn-failclosed-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDirectory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDirectory) }
+
+        let disabledSubID = UUID()
+        let malformedSubID = UUID()
+        let malformedNode = ServerNode(
+            name: "Broken VLESS",
+            proto: .vless,
+            server: "",
+            port: 0,
+            uuid: ""
+        )
+        let disabledSub = Subscription(
+            id: disabledSubID,
+            name: "Disabled Sub",
+            enabled: false,
+            nodes: [
+                ServerNode(
+                    name: "Valid But Disabled",
+                    proto: .vless,
+                    server: "1.2.3.4",
+                    port: 443,
+                    uuid: "11111111-1111-1111-1111-111111111111"
+                ),
+            ]
+        )
+        let malformedSub = Subscription(
+            id: malformedSubID,
+            name: "Malformed Sub",
+            enabled: true,
+            nodes: [malformedNode]
+        )
+
+        let targetsToVerify: [RouteTarget] = [
+            .subscriptionAuto(subscriptionID: disabledSubID),
+            .subscriptionSelect(subscriptionID: disabledSubID),
+            .specificServer(subscriptionID: disabledSubID, nodeKey: "missing", fallbackToSubAuto: true),
+            .specificServer(subscriptionID: malformedSubID, nodeKey: malformedNode.nodeKey, fallbackToSubAuto: true),
+            .specificServer(subscriptionID: malformedSubID, nodeKey: malformedNode.nodeKey, fallbackToSubAuto: false),
+        ]
+
+        for target in targetsToVerify {
+            var config = NativeVPNConfig()
+            config.subscriptions = [disabledSub, malformedSub]
+            config.activeGlobalTarget = target
+            config.settings.dns.remoteDNSServer = "local"
+
+            let compiled = try SingBoxConfigCompiler.compile(
+                config: config,
+                clashAPISecret: "fail-closed-secret",
+                cacheFilePath: tempDirectory.appendingPathComponent("cache.db").path,
+                ruleSetsDirectory: tempDirectory.path
+            )
+            let json = try parseJSONObject(compiled.jsonData)
+            let outbounds = try dictionaryArray(json["outbounds"], "outbounds")
+            let globalProxy = try requireValue(
+                outbounds.first(where: { ($0["tag"] as? String) == "global-proxy" }),
+                "global-proxy"
+            )
+            try t.expectEqual(globalProxy["outbounds"] as? [String], ["block"])
+            try t.expectEqual(globalProxy["default"] as? String, "block")
+
+            let vpnOutbound = try requireValue(
+                outbounds.first(where: { ($0["tag"] as? String) == "vpn-outbound" }),
+                "vpn-outbound"
+            )
+            try t.expectEqual(vpnOutbound["outbounds"] as? [String], ["block"])
+            try t.expectEqual(vpnOutbound["default"] as? String, "block")
+
+            let dns = try requireDictionary(json["dns"], "dns")
+            let dnsServers = try dictionaryArray(dns["servers"], "dns.servers")
+            let remoteDNS = try requireValue(
+                dnsServers.first(where: { ($0["tag"] as? String) == "dns-remote" }),
+                "dns-remote"
+            )
+            try t.expectEqual(remoteDNS["type"] as? String, "https")
+            try t.expectEqual(remoteDNS["detour"] as? String, "vpn-outbound")
+        }
     }
 
     t.test("ConfigSanitizer: rejects tor, derp and executable_path at any depth") {
@@ -1180,18 +1827,23 @@ public func runCompilerAndSanitizerTests(_ t: TestRunner) {
         root["experimental"] = experimental
 
         let enforcedCache = fixture.tempDirectory.appendingPathComponent("enforced-cache.db").path
-        let sanitizedData = try ConfigSanitizer.sanitize(
+        let sanitizedResult = try ConfigSanitizer.sanitize(
             try serializeJSON(root),
             enforcedPort: 29090,
             enforcedSecret: "enforced-secret",
             enforcedCachePath: enforcedCache,
             allowedRuleSetDirectory: fixture.ruleSetsDirectory.path
         )
+        let sanitizedData = sanitizedResult.data
         let sanitized = try parseJSONObject(sanitizedData)
+        try t.expectEqual(sanitizedResult.metadata.clashAPIPort, 29090)
+        try t.expectEqual(sanitizedResult.metadata.mixedProxyPort, 2080)
+        try t.expectEqual(sanitizedResult.metadata.hasTUN, true)
+        try t.expectEqual(sanitizedResult.metadata.tunInterfaceName, "utun99")
 
         let sanitizedLog = try requireDictionary(sanitized["log"], "sanitized log")
         try t.expect(sanitizedLog["output"] == nil, "log.output must be removed")
-        try t.expectEqual(sanitizedLog["level"] as? String, "info")
+        try t.expectEqual(sanitizedLog["level"] as? String, "warn")
         try t.expectEqual(sanitizedLog["timestamp"] as? Bool, true)
 
         let sanitizedExperimental = try requireDictionary(sanitized["experimental"], "sanitized experimental")
@@ -1210,6 +1862,17 @@ public func runCompilerAndSanitizerTests(_ t: TestRunner) {
         let sanitizedCache = try requireDictionary(sanitizedExperimental["cache_file"], "sanitized cache_file")
         try t.expectEqual(sanitizedCache["path"] as? String, enforcedCache)
         try t.expectEqual(sanitizedCache["enabled"] as? Bool, true)
+
+        let sanitizedLX = try requireDictionary(sanitized["lx"], "sanitized lx")
+        let sanitizedLXWG = try requireDictionary(
+            sanitizedLX["wg"],
+            "sanitized lx.wg"
+        )
+        let sanitizedLXIdle = try requireDictionary(
+            sanitizedLXWG["idle"],
+            "sanitized lx.wg.idle"
+        )
+        try t.expectEqual(sanitizedLXIdle["build_max"] as? Int, 4)
 
         let route = try requireDictionary(sanitized["route"], "sanitized route")
         let ruleSets = try dictionaryArray(route["rule_set"], "route.rule_set")
@@ -1238,13 +1901,14 @@ public func runCompilerAndSanitizerTests(_ t: TestRunner) {
         let fixture = try makeSanitizerFixture()
         defer { try? FileManager.default.removeItem(at: fixture.tempDirectory) }
 
-        let sanitizedData = try ConfigSanitizer.sanitize(
+        let sanitized = try ConfigSanitizer.sanitize(
             fixture.compiledData,
             enforcedPort: 29091,
             enforcedSecret: "clean-secret",
             enforcedCachePath: fixture.tempDirectory.appendingPathComponent("clean-cache.db").path,
             allowedRuleSetDirectory: fixture.ruleSetsDirectory.path
         )
+        let sanitizedData = sanitized.data
         let checkResult = try runSingBoxCheck(
             jsonData: sanitizedData,
             temporaryDirectory: fixture.tempDirectory
@@ -2169,7 +2833,9 @@ private func requireIndex(
     return index
 }
 
-private func expectSanitizerError(_ body: () throws -> Data) throws -> SanitizerError {
+private func expectSanitizerError<Result>(
+    _ body: () throws -> Result
+) throws -> SanitizerError {
     do {
         _ = try body()
     } catch let error as SanitizerError {
