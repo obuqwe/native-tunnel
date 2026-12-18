@@ -11,6 +11,8 @@ NativeVPN's original source code is licensed under the [MIT License](LICENSE). N
 | **Yams** | [JP Simard](https://github.com/jpsim/Yams) | **MIT** | Swift package dependency used for Clash/Mihomo YAML parsing. |
 | **sing-geosite** | [SagerNet/sing-geosite](https://github.com/SagerNet/sing-geosite) | **GPL-3.0-or-later** | Source of `.srs` domain Rule-Sets (including RU, CN, IR, ads, OpenAI, and Telegram). |
 | **sing-geoip** | [SagerNet/sing-geoip](https://github.com/SagerNet/sing-geoip) | **GPL-3.0-or-later** | Source of `.srs` IP Rule-Sets (including RU, CN, and IR). |
+| **roscomvpn-geoip** | [hydraponique/roscomvpn-geoip](https://github.com/hydraponique/roscomvpn-geoip) | See upstream repo | Source of the built-in `roscomvpn-direct` `.srs` IP Rule-Set preset. |
+| **roscomvpn-geosite** | [hydraponique/roscomvpn-geosite](https://github.com/hydraponique/roscomvpn-geosite) | **MIT** | Source of the built-in `roscomvpn-ru` and `roscomvpn-geoblock-ru` `.srs` domain Rule-Set presets. |
 
 ## sing-box
 
@@ -80,6 +82,19 @@ Full license texts:
 
 - <https://github.com/SagerNet/sing-geosite/blob/main/LICENSE>
 - <https://github.com/SagerNet/sing-geoip/blob/main/LICENSE>
+
+## hydraponique/roscomvpn-geoip and hydraponique/roscomvpn-geosite
+
+- Projects:
+  - <https://github.com/hydraponique/roscomvpn-geoip>
+  - <https://github.com/hydraponique/roscomvpn-geosite>
+- Licenses: `roscomvpn-geosite` is licensed under the MIT License; `roscomvpn-geoip` is maintained by `hydraponique` (see upstream repository for terms).
+
+NativeVPN references `.srs` Rule-Set builds published by these repositories (`direct.srs`, `category-ru.srs`, `category-geoblock-ru.srs`) as optional built-in presets downloaded on demand when enabled by the user.
+
+Full license text (`roscomvpn-geosite`):
+
+- <https://github.com/hydraponique/roscomvpn-geosite/blob/master/LICENSE>
 
 ## Distribution note
 
