@@ -1003,10 +1003,13 @@ extension AppViewModel {
         statusMessage = "\(L10n.t("tab.rules", language)): \(host) → \(targetSummary(target))"
     }
 
-    /// Appends new host rules at the end of the list without silently jumping ahead of
-    /// existing specific rules or disabled rule-sets.
+    /// Inserts specific host rules before the first enabled broad catch-all rule-set
+    /// while leaving disabled rule-sets untouched and appending rule-sets at the end.
     static func insertIndexForHostRule(_ rule: HostRule, in rules: [HostRule]) -> Int {
-        rules.count
+        if rule.matchKind == .ruleSet {
+            return rules.count
+        }
+        return rules.firstIndex(where: { $0.enabled && $0.matchKind == .ruleSet }) ?? rules.count
     }
 
     /// Returns true when 2+ adjacent enabled non-ruleSet host rules share the same
@@ -1125,6 +1128,7 @@ extension AppViewModel {
                 ("roscomvpn-github", .globalProxy),
                 ("roscomvpn-push", .direct),
                 ("roscomvpn-torrent", .direct),
+                ("geosite-ru", .direct),
                 ("roscomvpn-ru", .direct),
                 ("roscomvpn-direct", .direct),
             ]

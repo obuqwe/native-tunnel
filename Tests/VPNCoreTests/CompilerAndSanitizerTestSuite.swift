@@ -79,14 +79,29 @@ public func runCompilerAndSanitizerTests(_ t: TestRunner) {
             dnsRules.first(where: {
                 ($0["domain_suffix"] as? [String])?.contains("captive.apple.com") == true
             }),
-            "fakeIPBypassDomains rule"
+            "fakeIPBypassDomains remote rule"
         )
         try t.expectEqual(bypassRule["server"] as? String, "dns-remote")
         try t.expectEqual(bypassRule["action"] as? String, "route")
         let bypassSuffixes = try requireValue(bypassRule["domain_suffix"] as? [String], "bypass domain_suffix")
-        try t.expect(bypassSuffixes.contains("local"))
-        try t.expect(bypassSuffixes.contains("lan"))
+        try t.expect(!bypassSuffixes.contains("local"))
+        try t.expect(!bypassSuffixes.contains("lan"))
         try t.expect(bypassSuffixes.contains("captive.apple.com"))
+
+        let localBypassRule = try requireValue(
+            dnsRules.first(where: {
+                ($0["domain_suffix"] as? [String])?.contains("local") == true
+                    && ($0["server"] as? String) == "dns-direct"
+            }),
+            "fakeIPBypassDomains local rule"
+        )
+        try t.expectEqual(localBypassRule["action"] as? String, "route")
+        let localBypassSuffixes = try requireValue(
+            localBypassRule["domain_suffix"] as? [String],
+            "local bypass domain_suffix"
+        )
+        try t.expect(localBypassSuffixes.contains("local"))
+        try t.expect(localBypassSuffixes.contains("lan"))
 
         try t.expect(
             dnsRules.contains(where: {
@@ -2261,6 +2276,561 @@ public func runCompilerAndSanitizerTests(_ t: TestRunner) {
             checkResult.status,
             0,
             "sing-box check failed:\n\(checkResult.output)"
+        )
+    }
+
+    t.test("RuleSetDefinition: default and legacy nil effectiveTarget classification") {
+        let expected: [String: RouteTarget] = [
+            "geosite-ru": .direct,
+            "geoip-ru": .direct,
+            "geosite-cn": .direct,
+            "geoip-cn": .direct,
+            "geosite-ir": .direct,
+            "geoip-ir": .direct,
+            "roscomvpn-direct": .direct,
+            "roscomvpn-ru": .direct,
+            "roscomvpn-whitelist-ip": .direct,
+            "roscomvpn-whitelist": .direct,
+            "roscomvpn-torrent": .direct,
+            "roscomvpn-push": .direct,
+            "geosite-ads": .block,
+            "roscomvpn-ads": .block,
+            "geosite-ai": .globalProxy,
+            "geosite-apple": .globalProxy,
+            "geosite-telegram": .globalProxy,
+            "roscomvpn-geoblock-ru": .globalProxy,
+            "roscomvpn-youtube": .globalProxy,
+            "roscomvpn-twitch": .globalProxy,
+            "roscomvpn-github": .globalProxy,
+            "roscomvpn-steam": .globalProxy,
+        ]
+
+        let defaults = NativeVPNConfig.defaultRuleSets()
+        let defaultsByTag = Dictionary(uniqueKeysWithValues: defaults.map { ($0.tag, $0) })
+
+        for (tag, expectedTarget) in expected {
+            let def = try requireValue(defaultsByTag[tag], "defaultRuleSets missing \(tag)")
+            try t.expectEqual(def.target, expectedTarget, "explicit target mismatch for \(tag)")
+            try t.expectEqual(def.effectiveTarget, expectedTarget, "effectiveTarget mismatch for \(tag)")
+
+            let legacy = RuleSetDefinition(
+                tag: def.tag,
+                displayName: def.displayName,
+                remoteURL: def.remoteURL,
+                localFileName: def.localFileName,
+                enabled: def.enabled,
+                target: nil
+            )
+            try t.expectEqual(legacy.effectiveTarget, expectedTarget, "legacy nil target mismatch for \(tag)")
+        }
+    }
+
+    t.test("SingBoxConfigCompiler: roscomvpn-ru TLD fallbacks, domain-only direct DNS rule-sets, and direct domain_resolver") {
+        let fixture = try makeCompilerFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.tempDirectory) }
+
+        var config = fixture.config
+        config.settings.tunnelMode = .tun
+        config.settings.dns.enableFakeIP = true
+        config.settings.routingMode = .rule
+        config.settings.killSwitchEnabled = false
+        config.hostRules = []
+        config.appRules = []
+
+        let directDomainTags: Set<String> = ["geosite-ru", "roscomvpn-ru", "roscomvpn-whitelist"]
+        let directIPTags: Set<String> = ["geoip-ru", "roscomvpn-direct", "roscomvpn-whitelist-ip"]
+        let enabledTags = directDomainTags.union(directIPTags)
+
+        config.ruleSets = NativeVPNConfig.defaultRuleSets().map { def in
+            var copy = def
+            copy.enabled = enabledTags.contains(def.tag)
+            if copy.enabled {
+                copy.localFileName = nil
+                copy.remoteURL = "https://example.com/\(def.tag).srs"
+            }
+            return copy
+        }
+
+        let compiled = try SingBoxConfigCompiler.compile(
+            config: config,
+            clashAPISecret: fixture.clashSecret,
+            cacheFilePath: fixture.cacheFilePath,
+            ruleSetsDirectory: fixture.ruleSetsDirectory.path
+        )
+        let json = try parseJSONObject(compiled.jsonData)
+
+        let outbounds = try dictionaryArray(json["outbounds"], "outbounds")
+        let directOutbound = try requireValue(
+            outbounds.first(where: { ($0["tag"] as? String) == "direct" }),
+            "direct outbound"
+        )
+        try t.expectEqual(directOutbound["domain_resolver"] as? String, "dns-direct")
+
+        let route = try requireDictionary(json["route"], "route")
+        let routeRules = try dictionaryArray(route["rules"], "route.rules")
+        let roscomRURouteIndex = try requireIndex(in: routeRules) { rule in
+            (rule["rule_set"] as? [String]) == ["roscomvpn-ru"]
+                && (rule["outbound"] as? String) == "direct"
+        }
+        try t.expect(
+            roscomRURouteIndex + 1 < routeRules.count,
+            "expected TLD fallback immediately after roscomvpn-ru route rule"
+        )
+        let roscomRUTLDRule = routeRules[roscomRURouteIndex + 1]
+        try t.expectEqual(roscomRUTLDRule["domain_suffix"] as? [String], ["ru", "xn--p1ai", "su"])
+        try t.expectEqual(roscomRUTLDRule["outbound"] as? String, "direct")
+
+        let dns = try requireDictionary(json["dns"], "dns")
+        let dnsRules = try dictionaryArray(dns["rules"], "dns.rules")
+        let fakeIPIndex = try requireIndex(in: dnsRules) { rule in
+            (rule["server"] as? String) == "dns-fakeip"
+        }
+
+        for tag in directDomainTags {
+            let idx = try requireIndex(in: dnsRules) { rule in
+                (rule["rule_set"] as? [String])?.contains(tag) == true
+                    && (rule["server"] as? String) == "dns-direct"
+                    && (rule["action"] as? String) == "route"
+            }
+            try t.expect(idx < fakeIPIndex, "DNS rule for \(tag) must precede dns-fakeip")
+        }
+
+        for tag in directIPTags {
+            try t.expect(
+                !dnsRules.contains(where: { rule in
+                    (rule["rule_set"] as? [String])?.contains(tag) == true
+                }),
+                "IP-only rule-set \(tag) must not be emitted in dns.rules"
+            )
+        }
+
+        let dnsTLDIndex = try requireIndex(in: dnsRules) { rule in
+            (rule["domain_suffix"] as? [String]) == ["ru", "xn--p1ai", "su"]
+                && (rule["server"] as? String) == "dns-direct"
+                && (rule["action"] as? String) == "route"
+        }
+        try t.expect(dnsTLDIndex < fakeIPIndex, "roscomvpn-ru TLD fallback must precede dns-fakeip")
+
+        let checkResult = try runSingBoxCheck(
+            jsonData: compiled.jsonData,
+            temporaryDirectory: fixture.tempDirectory
+        )
+        try t.expectEqual(
+            checkResult.status,
+            0,
+            "sing-box check failed:\n\(checkResult.output)"
+        )
+    }
+
+    t.test("SingBoxConfigCompiler: strict Kill Switch routes direct rules and defaultUnmatchedDirect through global-proxy") {
+        let fixture = try makeCompilerFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.tempDirectory) }
+
+        var config = fixture.config
+        config.settings.tunnelMode = .tun
+        config.settings.routingMode = .rule
+        config.settings.defaultUnmatchedDirect = true
+        config.settings.killSwitchEnabled = true
+        config.settings.dns.enableFakeIP = true
+        config.hostRules = [
+            HostRule(
+                enabled: true,
+                name: "Direct site",
+                matchKind: .domainSuffix,
+                values: ["direct.example"],
+                target: .direct
+            ),
+        ]
+        config.appRules = [
+            AppRule(
+                enabled: true,
+                displayName: "Curl",
+                matchType: .processName("curl"),
+                target: .direct
+            ),
+        ]
+        config.ruleSets = NativeVPNConfig.defaultRuleSets().map { def in
+            var copy = def
+            copy.enabled = (def.tag == "geosite-ru")
+            if copy.enabled {
+                copy.localFileName = nil
+                copy.remoteURL = "https://example.com/geosite-ru.srs"
+            }
+            return copy
+        }
+
+        let compiled = try SingBoxConfigCompiler.compile(
+            config: config,
+            clashAPISecret: fixture.clashSecret,
+            cacheFilePath: fixture.cacheFilePath,
+            ruleSetsDirectory: fixture.ruleSetsDirectory.path
+        )
+        try t.expect(
+            compiled.warnings.contains(where: { $0.contains("Kill Switch") }),
+            "expected warning explaining Kill Switch direct override"
+        )
+
+        let json = try parseJSONObject(compiled.jsonData)
+        let route = try requireDictionary(json["route"], "route")
+        try t.expectEqual(route["final"] as? String, "global-proxy")
+
+        let routeRules = try dictionaryArray(route["rules"], "route.rules")
+        try t.expect(
+            routeRules.contains(where: {
+                ($0["ip_is_private"] as? Bool) == true
+                    && ($0["outbound"] as? String) == "direct"
+            }),
+            "ip_is_private must stay on direct"
+        )
+        try t.expect(
+            routeRules.contains(where: {
+                ($0["domain_suffix"] as? [String]) == ["direct.example"]
+                    && ($0["outbound"] as? String) == "global-proxy"
+            }),
+            "direct hostRule must route through global-proxy under Kill Switch"
+        )
+        try t.expect(
+            routeRules.contains(where: {
+                ($0["process_name"] as? [String]) == ["curl"]
+                    && ($0["outbound"] as? String) == "global-proxy"
+            }),
+            "direct appRule must route through global-proxy under Kill Switch"
+        )
+        try t.expect(
+            routeRules.contains(where: {
+                ($0["rule_set"] as? [String]) == ["geosite-ru"]
+                    && ($0["outbound"] as? String) == "global-proxy"
+            }),
+            "direct rule-set must route through global-proxy under Kill Switch"
+        )
+
+        let dns = try requireDictionary(json["dns"], "dns")
+        let dnsRules = try dictionaryArray(dns["rules"], "dns.rules")
+        try t.expect(
+            !dnsRules.contains(where: {
+                ($0["domain_suffix"] as? [String])?.contains("direct.example") == true
+                    && ($0["server"] as? String) == "dns-direct"
+            }),
+            "public direct hostRule must not use dns-direct under Kill Switch"
+        )
+        try t.expect(
+            !dnsRules.contains(where: {
+                ($0["rule_set"] as? [String])?.contains("geosite-ru") == true
+                    && ($0["server"] as? String) == "dns-direct"
+            }),
+            "public direct rule-set must not use dns-direct under Kill Switch"
+        )
+        try t.expect(
+            dnsRules.contains(where: {
+                ($0["domain_suffix"] as? [String])?.contains("local") == true
+                    && ($0["server"] as? String) == "dns-direct"
+            }),
+            "local/LAN suffixes must remain on dns-direct under Kill Switch"
+        )
+
+        let checkResult = try runSingBoxCheck(
+            jsonData: compiled.jsonData,
+            temporaryDirectory: fixture.tempDirectory
+        )
+        try t.expectEqual(
+            checkResult.status,
+            0,
+            "sing-box check failed:\n\(checkResult.output)"
+        )
+    }
+
+    t.test("SingBoxConfigCompiler: proxy exception above direct rule-set preserves DNS parity and skips unknown custom rule-set in DNS") {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("nativevpn-dns-parity-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let subID = UUID()
+        let node = ServerNode(
+            name: "DE-1",
+            proto: .vless,
+            server: "198.51.100.10",
+            port: 443,
+            uuid: "11111111-1111-1111-1111-111111111111"
+        )
+        var config = NativeVPNConfig()
+        config.subscriptions = [Subscription(id: subID, name: "Main", enabled: true, nodes: [node])]
+        config.activeGlobalTarget = .subscriptionSelect(subscriptionID: subID)
+        config.settings.killSwitchEnabled = false
+        config.settings.dns.enableFakeIP = true
+        config.ruleSets.append(
+            RuleSetDefinition(
+                tag: "custom-mixed-cidrs",
+                displayName: "Custom CIDRs",
+                remoteURL: "https://example.com/custom-cidrs.srs",
+                enabled: true,
+                target: .direct
+            )
+        )
+        if let idx = config.ruleSets.firstIndex(where: { $0.tag == "roscomvpn-ru" }) {
+            config.ruleSets[idx].enabled = true
+        }
+        config.hostRules = [
+            HostRule(
+                enabled: true,
+                name: "Blocked RU site via VPN",
+                matchKind: .domainSuffix,
+                values: ["blocked.ru"],
+                target: .globalProxy
+            ),
+            HostRule(
+                enabled: true,
+                name: "RoscomVPN RU",
+                matchKind: .ruleSet,
+                values: ["roscomvpn-ru"],
+                target: .direct
+            ),
+            HostRule(
+                enabled: true,
+                name: "Custom mixed",
+                matchKind: .ruleSet,
+                values: ["custom-mixed-cidrs"],
+                target: .direct
+            ),
+        ]
+
+        let compiled = try SingBoxConfigCompiler.compile(
+            config: config,
+            clashAPISecret: "dns-parity-secret",
+            cacheFilePath: tempDir.appendingPathComponent("cache.db").path,
+            ruleSetsDirectory: tempDir.path
+        )
+        let json = try parseJSONObject(compiled.jsonData)
+        let dns = try requireDictionary(json["dns"], "dns")
+        let dnsRules = try dictionaryArray(dns["rules"], "dns.rules")
+
+        let proxyRuleIndex = try requireIndex(in: dnsRules) {
+            ($0["domain_suffix"] as? [String]) == ["blocked.ru"]
+                && ($0["server"] as? String) == "dns-fakeip"
+        }
+        let directRuleSetIndex = try requireIndex(in: dnsRules) {
+            ($0["rule_set"] as? [String]) == ["roscomvpn-ru"]
+                && ($0["server"] as? String) == "dns-direct"
+        }
+        try t.expect(
+            proxyRuleIndex < directRuleSetIndex,
+            "Proxy exception DNS rule must precede lower direct rule-set in dns.rules"
+        )
+        try t.expect(
+            !dnsRules.contains(where: {
+                ($0["rule_set"] as? [String])?.contains("custom-mixed-cidrs") == true
+            }),
+            "Unknown custom rule-sets must not be emitted into dns.rules"
+        )
+
+        let checkResult = try runSingBoxCheck(
+            jsonData: compiled.jsonData,
+            temporaryDirectory: tempDir
+        )
+        try t.expectEqual(
+            checkResult.status,
+            0,
+            "sing-box check failed:\n\(checkResult.output)"
+        )
+    }
+
+    t.test("SingBoxConfigCompiler: skipUncachedRemoteRuleSets avoids remote rule-sets, keeps TLD fallback and prefetch") {
+        let tempDir = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let ruleSetsDir = tempDir.appendingPathComponent("rulesets", isDirectory: true)
+        try FileManager.default.createDirectory(at: ruleSetsDir, withIntermediateDirectories: true)
+
+        let sub = Subscription(
+            name: "Cold Start Sub",
+            enabled: true,
+            nodes: [
+                ServerNode(
+                    name: "VLESS Node",
+                    proto: .vless,
+                    server: "198.51.100.77",
+                    port: 443,
+                    uuid: "b831381d-6324-4d53-ad4f-8cda48b30877"
+                ),
+            ]
+        )
+
+        let geositeRUURL = "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-ru.srs"
+        let geositeCachedURL = "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-openai.srs"
+        let config = NativeVPNConfig(
+            settings: AppSettings(
+                tunnelMode: .tun,
+                routingMode: .rule,
+                defaultUnmatchedDirect: false,
+                mixedProxyPort: 2097,
+                clashAPIPort: 19197,
+                tunInterfaceName: "utun99"
+            ),
+            subscriptions: [sub],
+            activeGlobalTarget: .subscriptionAuto(subscriptionID: sub.id),
+            hostRules: [
+                HostRule(
+                    name: "RU direct",
+                    matchKind: .ruleSet,
+                    values: ["geosite-ru"],
+                    target: .direct
+                ),
+                HostRule(
+                    name: "OpenAI proxy",
+                    matchKind: .ruleSet,
+                    values: ["geosite-openai"],
+                    target: .globalProxy
+                ),
+            ],
+            ruleSets: [
+                RuleSetDefinition(
+                    tag: "geosite-ru",
+                    displayName: "RU",
+                    remoteURL: geositeRUURL,
+                    enabled: true
+                ),
+                RuleSetDefinition(
+                    tag: "geosite-openai",
+                    displayName: "OpenAI",
+                    remoteURL: geositeCachedURL,
+                    enabled: true
+                ),
+            ]
+        )
+
+        let compiled = try SingBoxConfigCompiler.compile(
+            config: config,
+            clashAPISecret: "cold-start-secret",
+            cacheFilePath: tempDir.appendingPathComponent("cache.db").path,
+            ruleSetsDirectory: ruleSetsDir.path,
+            skipUncachedRemoteRuleSets: true
+        )
+
+        // Warnings emitted for uncached tags.
+        try t.expect(
+            compiled.warnings.contains(where: { $0.contains("geosite-ru") && $0.contains("not cached yet") }),
+            "expected warning for uncached geosite-ru, got: \(compiled.warnings)"
+        )
+        try t.expect(
+            compiled.warnings.contains(where: { $0.contains("geosite-openai") && $0.contains("not cached yet") }),
+            "expected warning for uncached geosite-openai, got: \(compiled.warnings)"
+        )
+
+        let json = try parseJSONObject(compiled.jsonData)
+        let route = try requireDictionary(json["route"], "route")
+        let routeRules = try dictionaryArray(route["rules"], "route.rules")
+        let routeRuleSets = (route["rule_set"] as? [[String: Any]]) ?? []
+
+        // Zero remote rule-sets and uncached tags omitted from route.rule_set.
+        try t.expect(
+            !routeRuleSets.contains(where: { ($0["type"] as? String) == "remote" }),
+            "skipUncachedRemoteRuleSets must emit zero remote rule-sets"
+        )
+        try t.expect(
+            routeRuleSets.isEmpty,
+            "uncached remote rule-sets must be omitted from route.rule_set"
+        )
+
+        // .ru / .рф / .su TLD fallback MUST still exist in route.rules and dns.rules.
+        try t.expect(
+            routeRules.contains(where: {
+                ($0["domain_suffix"] as? [String]) == ["ru", "xn--p1ai", "su"]
+                    && ($0["outbound"] as? String) == "direct"
+            }),
+            "route.rules must retain .ru/.рф/.su TLD fallback when geosite-ru is uncached"
+        )
+        try t.expect(
+            !routeRules.contains(where: { $0["rule_set"] != nil }),
+            "route.rules must not reference uncached rule-sets"
+        )
+
+        // Prefetch routing rule for NativeVPNApp over mixed-in -> vpn-outbound MUST remain.
+        try t.expect(
+            routeRules.contains(where: {
+                ($0["inbound"] as? [String]) == ["mixed-in"]
+                    && ($0["process_name"] as? [String]) == ["NativeVPNApp"]
+                    && ($0["outbound"] as? String) == "vpn-outbound"
+                    && (($0["domain"] as? [String])?.contains("raw.githubusercontent.com") == true)
+            }),
+            "route.rules must keep remoteRuleSetHosts prefetch rule even when rule-sets are uncached"
+        )
+
+        let dns = try requireDictionary(json["dns"], "dns")
+        try t.expect(
+            dns["independent_cache"] == nil,
+            "deprecated independent_cache must not be emitted"
+        )
+        let dnsRules = try dictionaryArray(dns["rules"], "dns.rules")
+        try t.expect(
+            !dnsRules.contains(where: { $0["rule_set"] != nil }),
+            "dns.rules must not reference uncached rule-sets"
+        )
+        try t.expect(
+            dnsRules.contains(where: {
+                ($0["domain_suffix"] as? [String]) == ["ru", "xn--p1ai", "su"]
+                    && ($0["server"] as? String) == "dns-direct"
+            }),
+            "dns.rules must retain .ru/.рф/.su TLD fallback when geosite-ru is uncached"
+        )
+
+        // Anti-flapping tolerance on urltest.
+        let outbounds = try dictionaryArray(json["outbounds"], "outbounds")
+        let urltest = try requireValue(
+            outbounds.first(where: { ($0["type"] as? String) == "urltest" }),
+            "urltest outbound"
+        )
+        try t.expectEqual(urltest["tolerance"] as? Int, 100)
+
+        let coldCheck = try runSingBoxCheck(
+            jsonData: compiled.jsonData,
+            temporaryDirectory: tempDir
+        )
+        try t.expectEqual(
+            coldCheck.status,
+            0,
+            "sing-box check failed for skipUncachedRemoteRuleSets cold start:\n\(coldCheck.output)"
+        )
+
+        // Now place a valid cached .srs for geosite-openai on disk and verify it compiles as local.
+        let srsData = try requireValue(
+            Data(
+                base64Encoded: "U1JTAnjaYmRgYmBkAAMBCINx1apVPLn5yXqpOQW5iRWpXP8ZAAEAAP//TcwHgw=="
+            ),
+            "valid SRS fixture"
+        )
+        let cachedFileName = try requireValue(
+            SingBoxConfigCompiler.cachedRemoteRuleSetFileName(
+                tag: "geosite-openai",
+                remoteURL: geositeCachedURL
+            ),
+            "cached filename for geosite-openai"
+        )
+        let cachedURL = ruleSetsDir.appendingPathComponent(cachedFileName)
+        try srsData.write(to: cachedURL, options: .atomic)
+
+        let warmCompiled = try SingBoxConfigCompiler.compile(
+            config: config,
+            clashAPISecret: "warm-start-secret",
+            cacheFilePath: tempDir.appendingPathComponent("cache-warm.db").path,
+            ruleSetsDirectory: ruleSetsDir.path,
+            skipUncachedRemoteRuleSets: true
+        )
+        let warmJSON = try parseJSONObject(warmCompiled.jsonData)
+        let warmRoute = try requireDictionary(warmJSON["route"], "warm route")
+        let warmRuleSets = try dictionaryArray(warmRoute["rule_set"], "warm route.rule_set")
+        try t.expectEqual(warmRuleSets.count, 1)
+        try t.expectEqual(warmRuleSets[0]["tag"] as? String, "geosite-openai")
+        try t.expectEqual(warmRuleSets[0]["type"] as? String, "local")
+        try t.expectEqual(warmRuleSets[0]["path"] as? String, cachedURL.path)
+
+        let warmCheck = try runSingBoxCheck(
+            jsonData: warmCompiled.jsonData,
+            temporaryDirectory: tempDir
+        )
+        try t.expectEqual(
+            warmCheck.status,
+            0,
+            "sing-box check failed for cached local .srs with skipUncachedRemoteRuleSets:\n\(warmCheck.output)"
         )
     }
 }

@@ -425,6 +425,18 @@ enum L10n {
             zhHans: "连接失败",
             fa: "خطا در اتصال"
         ),
+        "connection.server_unreachable": Translation(
+            en: "Server is not responding",
+            ru: "Сервер не отвечает",
+            zhHans: "服务器无响应",
+            fa: "سرور پاسخ نمی‌دهد"
+        ),
+        "connection.switch_best_server": Translation(
+            en: "Switch to best",
+            ru: "Переключить на лучший",
+            zhHans: "切换到最佳",
+            fa: "تغییر به بهترین"
+        ),
         "header.mode.tun": Translation(
             en: "TUN",
             ru: "TUN",
@@ -1483,6 +1495,18 @@ enum L10n {
             zhHans: "启用规则",
             fa: "فعال‌کردن قوانین"
         ),
+        "rules.kill_switch_direct_warning": Translation(
+            en: "Kill Switch forces all internet traffic through VPN and pauses Direct split-tunnel rules while active.",
+            ru: "Kill Switch направляет весь интернет-трафик через VPN и приостанавливает правила Direct (раздельное туннелирование), пока включён.",
+            zhHans: "断网保护启用时，所有互联网流量将强制走 VPN，直连分流规则将暂停生效。",
+            fa: "تا زمانی که کیل‌سوییچ فعال است، تمام ترافیک اینترنت از VPN عبور می‌کند و قوانین اتصال مستقیم (Direct) موقتاً متوقف می‌شوند."
+        ),
+        "rules.disable_kill_switch": Translation(
+            en: "Disable Kill Switch",
+            ru: "Выключить Kill Switch",
+            zhHans: "关闭断网保护",
+            fa: "غیرفعال‌کردن کیل‌سوییچ"
+        ),
         "rules.active_title": Translation(
             en: "Active routing rules",
             ru: "Активные правила маршрутизации",
@@ -1554,6 +1578,48 @@ enum L10n {
             ru: "Rule-Sets не настроены. Создайте свой набор, затем добавьте его в правила.",
             zhHans: "尚未配置规则集。请创建自定义规则集，然后将其添加到规则中。",
             fa: "هیچ مجموعه‌قوانینی پیکربندی نشده است. یک مجموعهٔ سفارشی بسازید و سپس آن را به قوانین اضافه کنید."
+        ),
+        "rules.folder.russia": Translation(
+            en: "Russia (RU)",
+            ru: "Россия (РФ)",
+            zhHans: "俄罗斯（RU）",
+            fa: "روسیه (RU)"
+        ),
+        "rules.folder.services": Translation(
+            en: "Services & AI",
+            ru: "Сервисы и ИИ",
+            zhHans: "服务与 AI",
+            fa: "سرویس‌ها و هوش مصنوعی"
+        ),
+        "rules.folder.ads": Translation(
+            en: "Ads & Trackers",
+            ru: "Реклама и трекеры",
+            zhHans: "广告与追踪器",
+            fa: "تبلیغات و ردیاب‌ها"
+        ),
+        "rules.folder.china": Translation(
+            en: "China (CN)",
+            ru: "Китай (CN)",
+            zhHans: "中国（CN）",
+            fa: "چین (CN)"
+        ),
+        "rules.folder.iran": Translation(
+            en: "Iran (IR)",
+            ru: "Иран (IR)",
+            zhHans: "伊朗（IR）",
+            fa: "ایران (IR)"
+        ),
+        "rules.folder.custom": Translation(
+            en: "Custom",
+            ru: "Пользовательские",
+            zhHans: "自定义",
+            fa: "سفارشی"
+        ),
+        "rules.folder.in_rules_count": Translation(
+            en: "%@ in rules",
+            ru: "%@ в правилах",
+            zhHans: "%@ 已添加",
+            fa: "%@ در قوانین"
         ),
         "rules.drag_row_help": Translation(
             en: "Drag the row to change priority",
@@ -1800,6 +1866,12 @@ enum L10n {
             ru: "Локальный файл (опционально)",
             zhHans: "本地文件（可选）",
             fa: "فایل محلی (اختیاری)"
+        ),
+        "rules.ruleset_editor.target": Translation(
+            en: "Default route",
+            ru: "Маршрут по умолчанию",
+            zhHans: "默认路由",
+            fa: "مسیر پیش‌فرض"
         ),
         "rules.ruleset_editor.name_placeholder": Translation(
             en: "Russian domains",
@@ -2176,10 +2248,10 @@ enum L10n {
             fa: "کیل‌سوییچ"
         ),
         "settings.tunnel.kill_switch_description": Translation(
-            en: "Blocks non-LAN traffic if the core stops unexpectedly. Clears automatically on normal disconnect.",
-            ru: "Блокирует нелокальный трафик, если ядро неожиданно остановится. Автоматически снимается при обычном отключении.",
-            zhHans: "如果核心意外停止，则阻止非局域网流量泄漏。正常断开连接时会自动解除。",
-            fa: "در صورت توقف غیرمنتظرهٔ هسته، ترافیک غیر از شبکهٔ محلی را مسدود می‌کند و هنگام قطع اتصال معمولی به‌طور خودکار پاک می‌شود."
+            en: "Forces all internet traffic through VPN (pausing Direct split-tunnel rules such as RU sites while active) and blocks non-LAN traffic if the core stops unexpectedly. Clears automatically on normal disconnect.",
+            ru: "Направляет весь интернет-трафик через VPN (приостанавливая правила Direct, например сайты РФ, пока включён) и блокирует нелокальный трафик при неожиданном падении ядра. Автоматически снимается при обычном отключении.",
+            zhHans: "强制所有互联网流量通过 VPN（启用期间会暂停直连分流规则，如俄罗斯站点），并在核心意外停止时阻止非局域网流量泄漏。正常断开连接时会自动解除。",
+            fa: "تمام ترافیک اینترنت را از VPN عبور می‌دهد (تا زمان فعال بودن، قوانین اتصال مستقیم مانند سایت‌های روسیه متوقف می‌شوند) و در صورت توقف غیرمنتظرهٔ هسته، ترافیک غیرمحلی را مسدود می‌کند. هنگام قطع اتصال معمولی به‌طور خودکار پاک می‌شود."
         ),
         "settings.tunnel.kill_switch_active": Translation(
             en: "Kill Switch active",
@@ -2470,6 +2542,54 @@ enum L10n {
             ru: "Активных: %1$@ • ↑ %2$@ / ↓ %3$@",
             zhHans: "活动：%1$@ • ↑ %2$@ / ↓ %3$@",
             fa: "فعال: %1$@ • ↑ %2$@ / ↓ %3$@"
+        ),
+        "connections.traffic.today": Translation(
+            en: "Today:",
+            ru: "Сегодня:",
+            zhHans: "今天：",
+            fa: "امروز:"
+        ),
+        "connections.traffic.month": Translation(
+            en: "Month:",
+            ru: "Месяц:",
+            zhHans: "本月：",
+            fa: "این ماه:"
+        ),
+        "connections.traffic.all_time": Translation(
+            en: "All time:",
+            ru: "Всего:",
+            zhHans: "总计：",
+            fa: "کل:"
+        ),
+        "connections.traffic.reset": Translation(
+            en: "Reset",
+            ru: "Сбросить",
+            zhHans: "重置",
+            fa: "بازنشانی"
+        ),
+        "connections.traffic.reset_help": Translation(
+            en: "Clear recorded traffic statistics",
+            ru: "Сбросить накопленную статистику трафика",
+            zhHans: "清除累计流量统计",
+            fa: "پاک‌کردن آمار ترافیک ثبت‌شده"
+        ),
+        "connections.traffic.reset_title": Translation(
+            en: "Reset traffic statistics?",
+            ru: "Сбросить статистику трафика?",
+            zhHans: "重置流量统计？",
+            fa: "بازنشانی آمار ترافیک؟"
+        ),
+        "connections.traffic.reset_message": Translation(
+            en: "Today, monthly, and all-time traffic counters will be cleared.",
+            ru: "Счётчики трафика за сегодня, за месяц и за всё время будут обнулены.",
+            zhHans: "今天、本月以及历史总流量统计将被清空。",
+            fa: "شمارنده‌های ترافیک امروز، این ماه و کل پاک خواهند شد."
+        ),
+        "connections.traffic.reset_confirm": Translation(
+            en: "Reset",
+            ru: "Сбросить",
+            zhHans: "重置",
+            fa: "بازنشانی"
         ),
         "connections.pause": Translation(
             en: "Pause",
@@ -3139,6 +3259,12 @@ enum L10n {
             zhHans: "活动服务器：%@",
             fa: "سرور فعال: %@"
         ),
+        "status.switched_best_server": Translation(
+            en: "Switched to best server: %1$@ (%2$@ ms)",
+            ru: "Переключено на лучший сервер: %1$@ (%2$@ мс)",
+            zhHans: "已切换到最佳服务器：%1$@（%2$@ 毫秒）",
+            fa: "به بهترین سرور تغییر یافت: %1$@ (%2$@ میلی‌ثانیه)"
+        ),
         "error.switch_server": Translation(
             en: "Failed to switch server: %@",
             ru: "Не удалось переключить сервер: %@",
@@ -3399,6 +3525,308 @@ enum L10n {
             ru: "Правила сгруппированы: %1$@ → %2$@",
             zhHans: "已将 %1$@ 条规则合并为 %2$@ 条",
             fa: "%1$@ قانون در %2$@ پوشه گروه‌بندی شد"
+        ),
+
+        // MARK: Site Checkup
+        "checkup.button_help": Translation(
+            en: "Network Checkup — DNS leak test, service access, and site diagnostics",
+            ru: "Диагностика сети — проверка DNS, доступности сервисов и сайтов",
+            zhHans: "网络诊断 — DNS 泄漏检测、服务解锁与站点排查",
+            fa: "بررسی شبکه — تست نشت DNS، دسترسی سرویس‌ها و عیب‌یابی سایت"
+        ),
+        "checkup.title": Translation(
+            en: "Network Checkup",
+            ru: "Диагностика сети",
+            zhHans: "网络诊断",
+            fa: "بررسی شبکه"
+        ),
+        "checkup.subtitle": Translation(
+            en: "Check DNS leaks, AI & streaming access, or diagnose a specific site.",
+            ru: "Проверка утечки DNS, доступности AI/стриминга и диагностика сайтов.",
+            zhHans: "检测 DNS 泄漏、AI 与流媒体解锁状态，或排查单个站点。",
+            fa: "بررسی نشت DNS، دسترسی به AI و استریم، یا عیب‌یابی یک سایت."
+        ),
+        "checkup.placeholder": Translation(
+            en: "Domain or URL (e.g. mail.google.com)",
+            ru: "Домен или URL (например, mail.google.com)",
+            zhHans: "域名或网址（例如 mail.google.com）",
+            fa: "دامنه یا نشانی (مثلاً mail.google.com)"
+        ),
+        "checkup.check_button": Translation(
+            en: "Check",
+            ru: "Проверить",
+            zhHans: "检查",
+            fa: "بررسی"
+        ),
+        "checkup.invalid_host": Translation(
+            en: "Enter a valid domain name or URL.",
+            ru: "Введите корректный домен или URL.",
+            zhHans: "请输入有效的域名或网址。",
+            fa: "یک دامنه یا نشانی معتبر وارد کنید."
+        ),
+        "checkup.running": Translation(
+            en: "Checking…",
+            ru: "Проверка…",
+            zhHans: "正在检查…",
+            fa: "در حال بررسی…"
+        ),
+        "checkup.step.dns": Translation(
+            en: "System DNS",
+            ru: "Системный DNS",
+            zhHans: "系统 DNS",
+            fa: "DNS سیستم"
+        ),
+        "checkup.step.browser": Translation(
+            en: "Browser / TUN path",
+            ru: "Путь браузера / TUN",
+            zhHans: "浏览器 / TUN 路径",
+            fa: "مسیر مرورگر / TUN"
+        ),
+        "checkup.step.proxy": Translation(
+            en: "VPN proxy (127.0.0.1:%@)",
+            ru: "VPN-прокси (127.0.0.1:%@)",
+            zhHans: "VPN 代理 (127.0.0.1:%@)",
+            fa: "پروکسی VPN (127.0.0.1:%@)"
+        ),
+        "checkup.dns.fakeip_active": Translation(
+            en: "FakeIP active: %@",
+            ru: "FakeIP активен: %@",
+            zhHans: "FakeIP 已生效：%@",
+            fa: "FakeIP فعال است: %@"
+        ),
+        "checkup.dns.real_ip": Translation(
+            en: "Real IP: %@",
+            ru: "Реальный IP: %@",
+            zhHans: "真实 IP：%@",
+            fa: "IP واقعی: %@"
+        ),
+        "checkup.dns.fakeip_warning": Translation(
+            en: "Real IP returned (%@) while FakeIP is enabled in TUN mode. Try reconnecting or reinstalling the daemon.",
+            ru: "Возвращён реальный IP (%@), хотя FakeIP включён в режиме TUN. Попробуйте переподключиться или переустановить демон.",
+            zhHans: "TUN 模式下已启用 FakeIP，但返回了真实 IP（%@）。请尝试重连或重新安装守护进程。",
+            fa: "با وجود فعال بودن FakeIP در حالت TUN، IP واقعی برگردانده شد (%@). اتصال مجدد یا نصب مجدد دیمن را امتحان کنید."
+        ),
+        "checkup.dns.failed": Translation(
+            en: "DNS lookup failed: %@",
+            ru: "Ошибка DNS: %@",
+            zhHans: "DNS 解析失败：%@",
+            fa: "خطای DNS: %@"
+        ),
+        "checkup.http.ok": Translation(
+            en: "HTTP %1$@ • %2$@ ms",
+            ru: "HTTP %1$@ • %2$@ мс",
+            zhHans: "HTTP %1$@ • %2$@ 毫秒",
+            fa: "HTTP %1$@ • %2$@ میلی‌ثانیه"
+        ),
+        "checkup.error.timeout": Translation(
+            en: "Timeout (%@ ms)",
+            ru: "Тайм-аут (%@ мс)",
+            zhHans: "超时（%@ 毫秒）",
+            fa: "پایان زمان (%@ میلی‌ثانیه)"
+        ),
+        "checkup.error.dns": Translation(
+            en: "DNS error: %@",
+            ru: "Ошибка DNS: %@",
+            zhHans: "DNS 错误：%@",
+            fa: "خطای DNS: %@"
+        ),
+        "checkup.error.tls": Translation(
+            en: "TLS / connection reset: %@",
+            ru: "Сброс TLS / соединения: %@",
+            zhHans: "TLS / 连接被重置：%@",
+            fa: "خطای TLS / قطع اتصال: %@"
+        ),
+        "checkup.error.connection": Translation(
+            en: "Connection error: %@",
+            ru: "Ошибка соединения: %@",
+            zhHans: "连接错误：%@",
+            fa: "خطای اتصال: %@"
+        ),
+        "checkup.diag.ok": Translation(
+            en: "Site is reachable.",
+            ru: "Сайт доступен.",
+            zhHans: "站点可以正常访问。",
+            fa: "سایت در دسترس است."
+        ),
+        "checkup.diag.tun_conflict": Translation(
+            en: "VPN proxy works, but browser/TUN path failed. This usually means a DNS conflict, ISP DNS poisoning, or a Direct routing rule.",
+            ru: "VPN-прокси работает, но путь браузера/TUN не отвечает. Обычно это конфликт DNS, подмена DNS провайдером или правило Direct.",
+            zhHans: "VPN 代理可用，但浏览器/TUN 路径失败。通常是 DNS 冲突、DNS 污染或误走了直连规则。",
+            fa: "پروکسی VPN کار می‌کند، اما مسیر مرورگر/TUN ناموفق بود. معمولاً به دلیل تداخل DNS، آلودگی DNS یا قانون مسیر مستقیم است."
+        ),
+        "checkup.diag.proxy_failed": Translation(
+            en: "The current VPN server cannot reach this site.",
+            ru: "Текущий VPN-сервер не может открыть этот сайт.",
+            zhHans: "当前 VPN 服务器无法访问此站点。",
+            fa: "سرور فعلی VPN نمی‌تواند به این سایت دسترسی پیدا کند."
+        ),
+        "checkup.action.add_vpn": Translation(
+            en: "Add to VPN",
+            ru: "Добавить в VPN",
+            zhHans: "加入 VPN",
+            fa: "افزودن به VPN"
+        ),
+        "checkup.action.add_direct": Translation(
+            en: "Add to Direct",
+            ru: "Добавить в Direct",
+            zhHans: "加入直连",
+            fa: "افزودن به مستقیم"
+        ),
+        "checkup.action.reconnect": Translation(
+            en: "Reconnect",
+            ru: "Переподключить",
+            zhHans: "重新连接",
+            fa: "اتصال مجدد"
+        ),
+        "checkup.action.switch_server": Translation(
+            en: "Switch to working server",
+            ru: "Найти рабочий сервер",
+            zhHans: "切换到可用服务器",
+            fa: "تغییر به سرور سالم"
+        ),
+        "checkup.action.done_added_vpn": Translation(
+            en: "Added %@ to VPN rules.",
+            ru: "%@ добавлен в правила VPN.",
+            zhHans: "已将 %@ 加入 VPN 规则。",
+            fa: "%@ به قوانین VPN اضافه شد."
+        ),
+        "checkup.action.done_added_direct": Translation(
+            en: "Added %@ to Direct rules.",
+            ru: "%@ добавлен в правила Direct.",
+            zhHans: "已将 %@ 加入直连规则。",
+            fa: "%@ به قوانین مستقیم اضافه شد."
+        ),
+        "checkup.action.switching": Translation(
+            en: "Probing servers for %@…",
+            ru: "Поиск сервера для %@…",
+            zhHans: "正在为 %@ 探测可用服务器…",
+            fa: "در حال بررسی سرورها برای %@…"
+        ),
+        "checkup.action.reconnecting": Translation(
+            en: "Reconnecting…",
+            ru: "Переподключение…",
+            zhHans: "正在重连…",
+            fa: "در حال اتصال مجدد…"
+        ),
+        "checkup.tab.services_dns": Translation(
+            en: "Services & DNS",
+            ru: "Сервисы и DNS",
+            zhHans: "服务与 DNS",
+            fa: "سرویس‌ها و DNS"
+        ),
+        "checkup.tab.site": Translation(
+            en: "Site Checkup",
+            ru: "Проверка сайта",
+            zhHans: "站点诊断",
+            fa: "بررسی سایت"
+        ),
+        "checkup.run_all": Translation(
+            en: "Run Checkup",
+            ru: "Проверить всё",
+            zhHans: "全部检测",
+            fa: "اجرای بررسی"
+        ),
+        "checkup.recheck": Translation(
+            en: "Recheck",
+            ru: "Повторить",
+            zhHans: "重新检测",
+            fa: "بررسی مجدد"
+        ),
+        "checkup.dns_section": Translation(
+            en: "IP & DNS Leak Check",
+            ru: "IP и проверка утечки DNS",
+            zhHans: "IP 与 DNS 泄漏检测",
+            fa: "IP و تست نشت DNS"
+        ),
+        "checkup.dns.exit_ip": Translation(
+            en: "Exit IP",
+            ru: "Внешний IP",
+            zhHans: "出口 IP",
+            fa: "IP خروجی"
+        ),
+        "checkup.dns.resolvers": Translation(
+            en: "DNS Resolver",
+            ru: "DNS-резолвер",
+            zhHans: "DNS 解析器",
+            fa: "حل‌کنندهٔ DNS"
+        ),
+        "checkup.dns.system_macos": Translation(
+            en: "macOS DNS",
+            ru: "Системный DNS",
+            zhHans: "系统 DNS",
+            fa: "DNS سیستم"
+        ),
+        "checkup.dns.status_safe": Translation(
+            en: "No DNS leak",
+            ru: "Утечки DNS нет",
+            zhHans: "无 DNS 泄漏",
+            fa: "بدون نشت DNS"
+        ),
+        "checkup.dns.status_leak": Translation(
+            en: "Possible DNS leak",
+            ru: "Возможна утечка DNS",
+            zhHans: "可能存在 DNS 泄漏",
+            fa: "احتمال نشت DNS"
+        ),
+        "checkup.dns.status_warn": Translation(
+            en: "Check DNS",
+            ru: "Проверьте DNS",
+            zhHans: "请检查 DNS",
+            fa: "DNS را بررسی کنید"
+        ),
+        "checkup.dns.unavailable": Translation(
+            en: "DNS check service unavailable",
+            ru: "Сервис проверки DNS недоступен",
+            zhHans: "DNS 检测服务不可用",
+            fa: "سرویس بررسی DNS در دسترس نیست"
+        ),
+        "checkup.services_section": Translation(
+            en: "Services (AI & Streaming)",
+            ru: "Сервисы (AI и стриминг)",
+            zhHans: "服务可用性（AI 与流媒体）",
+            fa: "سرویس‌ها (هوش مصنوعی و استریم)"
+        ),
+        "checkup.services_hint": Translation(
+            en: "Click a service to diagnose its routing",
+            ru: "Нажмите на сервис для детальной проверки",
+            zhHans: "点击服务可排查其路由",
+            fa: "برای بررسی دقیق روی سرویس کلیک کنید"
+        ),
+        "checkup.service.ok": Translation(
+            en: "Available",
+            ru: "Доступен",
+            zhHans: "可用",
+            fa: "در دسترس"
+        ),
+        "checkup.service.originals": Translation(
+            en: "Originals only",
+            ru: "Только Originals",
+            zhHans: "仅自制剧",
+            fa: "فقط آثار اصلی"
+        ),
+        "checkup.service.restricted": Translation(
+            en: "Restricted",
+            ru: "Ограничен",
+            zhHans: "受限",
+            fa: "محدود شده"
+        ),
+        "checkup.service.blocked": Translation(
+            en: "Blocked",
+            ru: "Заблокирован",
+            zhHans: "已屏蔽",
+            fa: "مسدود"
+        ),
+        "checkup.service.failed": Translation(
+            en: "Unavailable",
+            ru: "Недоступен",
+            zhHans: "不可用",
+            fa: "ناموجود"
+        ),
+        "checkup.service.timeout": Translation(
+            en: "Timeout",
+            ru: "Таймаут",
+            zhHans: "超时",
+            fa: "وقفه زمانی"
         ),
     ]
 

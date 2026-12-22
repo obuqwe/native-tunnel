@@ -655,10 +655,21 @@ public struct RuleSetDefinition: Codable, Identifiable, Hashable, Sendable {
     public var effectiveTarget: RouteTarget {
         if let target { return target }
         let lower = tag.lowercased()
+        if lower == "roscomvpn-geoblock-ru" {
+            return .globalProxy
+        }
         if lower.contains("ads") {
             return .block
         }
-        if lower.hasSuffix("-ru") || lower.hasSuffix("-cn") || lower.hasSuffix("-ir") {
+        if lower == "roscomvpn-direct"
+            || lower == "roscomvpn-whitelist"
+            || lower == "roscomvpn-whitelist-ip"
+            || lower == "roscomvpn-torrent"
+            || lower == "roscomvpn-push"
+            || lower == "roscomvpn-ru"
+            || lower.hasSuffix("-ru")
+            || lower.hasSuffix("-cn")
+            || lower.hasSuffix("-ir") {
             return .direct
         }
         return .globalProxy
@@ -873,133 +884,155 @@ public struct NativeVPNConfig: Codable, Equatable, Sendable {
                 tag: "geosite-ru",
                 displayName: "Российские домены (geosite-ru)",
                 remoteURL: "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-category-ru.srs",
-                enabled: false
+                enabled: false,
+                target: .direct
             ),
             RuleSetDefinition(
                 tag: "geoip-ru",
                 displayName: "Российские IP (geoip-ru)",
                 remoteURL: "https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/geoip-ru.srs",
-                enabled: false
+                enabled: false,
+                target: .direct
             ),
             RuleSetDefinition(
                 tag: "geosite-cn",
                 displayName: "Китайские домены (geosite-cn)",
                 remoteURL: "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-cn.srs",
-                enabled: false
+                enabled: false,
+                target: .direct
             ),
             RuleSetDefinition(
                 tag: "geoip-cn",
                 displayName: "Китайские IP (geoip-cn)",
                 remoteURL: "https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/geoip-cn.srs",
-                enabled: false
+                enabled: false,
+                target: .direct
             ),
             RuleSetDefinition(
                 tag: "geosite-ir",
                 displayName: "Иранские домены (geosite-ir)",
                 remoteURL: "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-category-ir.srs",
-                enabled: false
+                enabled: false,
+                target: .direct
             ),
             RuleSetDefinition(
                 tag: "geoip-ir",
                 displayName: "Иранские IP (geoip-ir)",
                 remoteURL: "https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/geoip-ir.srs",
-                enabled: false
+                enabled: false,
+                target: .direct
             ),
             RuleSetDefinition(
                 tag: "geosite-ads",
                 displayName: "Реклама и трекеры (category-ads-all)",
                 remoteURL: "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-category-ads-all.srs",
-                enabled: false
+                enabled: false,
+                target: .block
             ),
             RuleSetDefinition(
                 tag: "geosite-ai",
                 displayName: "AI Services (OpenAI, Claude, Gemini)",
                 remoteURL: "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-category-ai-!cn.srs",
-                enabled: false
+                enabled: false,
+                target: .globalProxy
             ),
             RuleSetDefinition(
                 tag: "geosite-apple",
                 displayName: "Apple Services (iCloud, App Store, Apple ID)",
                 remoteURL: "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-apple.srs",
-                enabled: false
+                enabled: false,
+                target: .globalProxy
             ),
             RuleSetDefinition(
                 tag: "geosite-telegram",
                 displayName: "Telegram",
                 remoteURL: "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-telegram.srs",
-                enabled: false
+                enabled: false,
+                target: .globalProxy
             ),
             RuleSetDefinition(
                 tag: "roscomvpn-direct",
                 displayName: "RoscomVPN: Direct IPs (RU)",
                 remoteURL: "https://cdn.jsdelivr.net/gh/hydraponique/roscomvpn-geoip/release/sing-box/direct.srs",
-                enabled: false
+                enabled: false,
+                target: .direct
             ),
             RuleSetDefinition(
                 tag: "roscomvpn-ru",
                 displayName: "RoscomVPN: Russian domains",
                 remoteURL: "https://cdn.jsdelivr.net/gh/hydraponique/roscomvpn-geosite/release/sing-box/category-ru.srs",
-                enabled: false
+                enabled: false,
+                target: .direct
             ),
             RuleSetDefinition(
                 tag: "roscomvpn-geoblock-ru",
                 displayName: "RoscomVPN: Geoblocked in RU (VPN)",
                 remoteURL: "https://cdn.jsdelivr.net/gh/hydraponique/roscomvpn-geosite/release/sing-box/category-geoblock-ru.srs",
-                enabled: false
+                enabled: false,
+                target: .globalProxy
             ),
             RuleSetDefinition(
                 tag: "roscomvpn-whitelist-ip",
                 displayName: "RoscomVPN: Whitelist IPs (RU)",
                 remoteURL: "https://cdn.jsdelivr.net/gh/hydraponique/roscomvpn-geoip/release/sing-box/whitelist.srs",
-                enabled: false
+                enabled: false,
+                target: .direct
             ),
             RuleSetDefinition(
                 tag: "roscomvpn-whitelist",
                 displayName: "RoscomVPN: Whitelist domains (RU)",
                 remoteURL: "https://cdn.jsdelivr.net/gh/hydraponique/roscomvpn-geosite/release/sing-box/whitelist.srs",
-                enabled: false
+                enabled: false,
+                target: .direct
             ),
             RuleSetDefinition(
                 tag: "roscomvpn-torrent",
                 displayName: "RoscomVPN: Torrent (Direct)",
                 remoteURL: "https://cdn.jsdelivr.net/gh/hydraponique/roscomvpn-geosite/release/sing-box/torrent.srs",
-                enabled: false
+                enabled: false,
+                target: .direct
             ),
             RuleSetDefinition(
                 tag: "roscomvpn-push",
                 displayName: "RoscomVPN: Push notifications (Direct)",
                 remoteURL: "https://cdn.jsdelivr.net/gh/hydraponique/roscomvpn-geosite/release/sing-box/push.srs",
-                enabled: false
+                enabled: false,
+                target: .direct
             ),
             RuleSetDefinition(
                 tag: "roscomvpn-ads",
                 displayName: "RoscomVPN: Ads & trackers (Block)",
                 remoteURL: "https://cdn.jsdelivr.net/gh/hydraponique/roscomvpn-geosite/release/sing-box/category-ads.srs",
-                enabled: false
+                enabled: false,
+                target: .block
             ),
             RuleSetDefinition(
                 tag: "roscomvpn-youtube",
                 displayName: "RoscomVPN: YouTube",
                 remoteURL: "https://cdn.jsdelivr.net/gh/hydraponique/roscomvpn-geosite/release/sing-box/youtube.srs",
-                enabled: false
+                enabled: false,
+                target: .globalProxy
             ),
             RuleSetDefinition(
                 tag: "roscomvpn-twitch",
                 displayName: "RoscomVPN: Twitch",
                 remoteURL: "https://cdn.jsdelivr.net/gh/hydraponique/roscomvpn-geosite/release/sing-box/twitch.srs",
-                enabled: false
+                enabled: false,
+                target: .globalProxy
             ),
             RuleSetDefinition(
                 tag: "roscomvpn-github",
                 displayName: "RoscomVPN: GitHub",
                 remoteURL: "https://cdn.jsdelivr.net/gh/hydraponique/roscomvpn-geosite/release/sing-box/github.srs",
-                enabled: false
+                enabled: false,
+                target: .globalProxy
             ),
             RuleSetDefinition(
                 tag: "roscomvpn-steam",
                 displayName: "RoscomVPN: Steam",
                 remoteURL: "https://cdn.jsdelivr.net/gh/hydraponique/roscomvpn-geosite/release/sing-box/steam.srs",
-                enabled: false
+                enabled: false,
+                target: .globalProxy
             ),
         ]
     }

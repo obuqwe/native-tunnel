@@ -22,4 +22,7 @@ runKillSwitchProtocolTests(t)
 print("\n[External Config Importer Tests]")
 runExternalImportTests(t)
 
+print("\n[Traffic Usage Ledger Tests]")
+runTrafficUsageTests(t)
+
 t.finish()

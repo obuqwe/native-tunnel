@@ -528,6 +528,18 @@ final class ProcessSupervisor: @unchecked Sendable {
             )
 
             let metadata = sanitized.metadata
+            let configDataToCheck: Data
+            if metadata.hasTUN {
+                let upstreamDNS = networkRecovery.detectSystemUpstreamDNS() ?? "77.88.8.8"
+                appendDaemonLog("resolved TUN upstream DNS: \(upstreamDNS)")
+                configDataToCheck = Self.rewriteLocalDNSServers(
+                    in: sanitized.data,
+                    upstreamDNS: upstreamDNS
+                )
+            } else {
+                configDataToCheck = sanitized.data
+            }
+
             let systemProxyPort = try Self.resolveSystemProxyPort(
                 payload: payload,
                 mixedInboundPort: metadata.mixedProxyPort
@@ -540,7 +552,7 @@ final class ProcessSupervisor: @unchecked Sendable {
             let temporaryPath = try SecureFileIO.createTemporaryFile(
                 in: runDir,
                 prefix: "active.json.check",
-                data: sanitized.data,
+                data: configDataToCheck,
                 mode: 0o600
             )
 
@@ -1301,6 +1313,42 @@ final class ProcessSupervisor: @unchecked Sendable {
             return nil
         }
         return root
+    }
+
+    private static func rewriteLocalDNSServers(
+        in data: Data,
+        upstreamDNS: String
+    ) -> Data {
+        guard var root = jsonRoot(from: data),
+              var dns = root["dns"] as? [String: Any],
+              var servers = dns["servers"] as? [[String: Any]] else {
+            return data
+        }
+
+        var modified = false
+        for index in servers.indices {
+            guard (servers[index]["type"] as? String) == "local",
+                  let tag = servers[index]["tag"] as? String else {
+                continue
+            }
+            servers[index] = [
+                "type": "udp",
+                "tag": tag,
+                "server": upstreamDNS,
+                "server_port": 53,
+            ]
+            modified = true
+        }
+
+        guard modified else {
+            return data
+        }
+        dns["servers"] = servers
+        root["dns"] = dns
+        return (try? JSONSerialization.data(
+            withJSONObject: root,
+            options: [.sortedKeys, .withoutEscapingSlashes]
+        )) ?? data
     }
 
     private static func configuredClashAPIPort(

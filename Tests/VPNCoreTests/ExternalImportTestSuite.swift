@@ -278,4 +278,33 @@ func runExternalImportTests(_ t: TestRunner) {
         try t.expectEqual(found[0].subscriptions.count, 1)
         try t.expectEqual(found[0].subscriptions[0].name, "AutoDetectedSub")
     }
+
+    t.test("ExternalConfigImporter.mapsOpenAIAndPreservesRoscomVPNAndDirectAliases") {
+        let singBoxJSON = """
+        {
+          "route": {
+            "rules": [
+              { "rule_set": ["roscomvpn-ru"], "outbound": "direct_ru" },
+              { "rule_set": ["roscomvpn-geoblock-ru"], "outbound": "proxy" },
+              { "rule_set": ["geosite-openai"], "outbound": "proxy" },
+              { "domain_suffix": ["a.ru"], "outbound": "ru_direct" },
+              { "domain_suffix": ["b.ru"], "outbound": "domestic" },
+              { "domain_suffix": ["c.ru"], "outbound": "russia" }
+            ]
+          }
+        }
+        """
+        let preview = ExternalConfigImporter.parseContent(
+            singBoxJSON,
+            fileName: "rules.json",
+            sourceName: "sing-box"
+        )
+        let rules = preview.hostRules.map(\.rule)
+        try t.expect(rules.contains(where: { $0.matchKind == .ruleSet && $0.values == ["roscomvpn-ru"] && $0.target == .direct }))
+        try t.expect(rules.contains(where: { $0.matchKind == .ruleSet && $0.values == ["roscomvpn-geoblock-ru"] && $0.target == .globalProxy }))
+        try t.expect(rules.contains(where: { $0.matchKind == .ruleSet && $0.values == ["geosite-ai"] && $0.target == .globalProxy }))
+        try t.expect(rules.contains(where: { $0.matchKind == .domainSuffix && $0.values == ["a.ru"] && $0.target == .direct }))
+        try t.expect(rules.contains(where: { $0.matchKind == .domainSuffix && $0.values == ["b.ru"] && $0.target == .direct }))
+        try t.expect(rules.contains(where: { $0.matchKind == .domainSuffix && $0.values == ["c.ru"] && $0.target == .direct }))
+    }
 }

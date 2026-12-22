@@ -236,6 +236,27 @@ public struct ClashConnection: Codable, Hashable, Sendable {
     }
 }
 
+public struct ClashTrafficTotals: Codable, Hashable, Sendable {
+    public var downloadTotal: Int64
+    public var uploadTotal: Int64
+
+    public init(downloadTotal: Int64 = 0, uploadTotal: Int64 = 0) {
+        self.downloadTotal = downloadTotal
+        self.uploadTotal = uploadTotal
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case downloadTotal
+        case uploadTotal
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.downloadTotal = decodeFlexibleInt64(from: container, forKey: .downloadTotal) ?? 0
+        self.uploadTotal = decodeFlexibleInt64(from: container, forKey: .uploadTotal) ?? 0
+    }
+}
+
 public struct ClashConnectionsSnapshot: Codable, Hashable, Sendable {
     public var downloadTotal: Int64
     public var uploadTotal: Int64
@@ -349,6 +370,18 @@ public final class ClashAPIClient: @unchecked Sendable {
         let data = try await perform(request)
         do {
             return try JSONDecoder().decode(ClashConnectionsSnapshot.self, from: data)
+        } catch {
+            throw ClashAPIError.decodingFailed(error.localizedDescription)
+        }
+    }
+
+    /// Lightweight fetch that decodes only cumulative `downloadTotal` / `uploadTotal`
+    /// from `/connections`, skipping per-connection array allocation.
+    public func fetchTrafficTotals() async throws -> ClashTrafficTotals {
+        let request = try makeRequest(method: "GET", pathSegments: ["connections"])
+        let data = try await perform(request)
+        do {
+            return try JSONDecoder().decode(ClashTrafficTotals.self, from: data)
         } catch {
             throw ClashAPIError.decodingFailed(error.localizedDescription)
         }

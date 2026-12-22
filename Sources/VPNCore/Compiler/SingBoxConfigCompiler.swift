@@ -79,13 +79,15 @@ public struct SingBoxConfigCompiler: Sendable {
         config: NativeVPNConfig,
         clashAPISecret: String,
         cacheFilePath: String,
-        ruleSetsDirectory: String
+        ruleSetsDirectory: String,
+        skipUncachedRemoteRuleSets: Bool = false
     ) throws -> CompiledSingBoxConfig {
         try Self.compile(
             config: config,
             clashAPISecret: clashAPISecret,
             cacheFilePath: cacheFilePath,
-            ruleSetsDirectory: ruleSetsDirectory
+            ruleSetsDirectory: ruleSetsDirectory,
+            skipUncachedRemoteRuleSets: skipUncachedRemoteRuleSets
         )
     }
 
@@ -93,13 +95,15 @@ public struct SingBoxConfigCompiler: Sendable {
         config: NativeVPNConfig,
         clashAPISecret: String,
         cacheFilePath: String,
-        ruleSetsDirectory: String
+        ruleSetsDirectory: String,
+        skipUncachedRemoteRuleSets: Bool = false
     ) throws -> CompiledSingBoxConfig {
         try CompilerEngine.compile(
             config: config,
             clashAPISecret: clashAPISecret,
             cacheFilePath: cacheFilePath,
-            ruleSetsDirectory: ruleSetsDirectory
+            ruleSetsDirectory: ruleSetsDirectory,
+            skipUncachedRemoteRuleSets: skipUncachedRemoteRuleSets
         )
     }
 }
@@ -111,13 +115,15 @@ private enum CompilerEngine {
         config: NativeVPNConfig,
         clashAPISecret: String,
         cacheFilePath: String,
-        ruleSetsDirectory: String
+        ruleSetsDirectory: String,
+        skipUncachedRemoteRuleSets: Bool = false
     ) throws -> CompiledSingBoxConfig {
         let state = State(
             config: config,
             clashAPISecret: clashAPISecret,
             cacheFilePath: cacheFilePath,
-            ruleSetsDirectory: ruleSetsDirectory
+            ruleSetsDirectory: ruleSetsDirectory,
+            skipUncachedRemoteRuleSets: skipUncachedRemoteRuleSets
         )
         return try state.run()
     }
@@ -162,6 +168,7 @@ private enum CompilerEngine {
         let clashAPISecret: String
         let cacheFilePath: String
         let ruleSetsDirectory: String
+        let skipUncachedRemoteRuleSets: Bool
 
         let enabledSubscriptions: [Subscription]
         let enabledSubscriptionByID: [UUID: Subscription]
@@ -207,12 +214,14 @@ private enum CompilerEngine {
             config: NativeVPNConfig,
             clashAPISecret: String,
             cacheFilePath: String,
-            ruleSetsDirectory: String
+            ruleSetsDirectory: String,
+            skipUncachedRemoteRuleSets: Bool = false
         ) {
             self.config = config
             self.clashAPISecret = clashAPISecret
             self.cacheFilePath = cacheFilePath
             self.ruleSetsDirectory = ruleSetsDirectory
+            self.skipUncachedRemoteRuleSets = skipUncachedRemoteRuleSets
 
             var initialWarnings: [String] = []
 
@@ -326,7 +335,7 @@ private enum CompilerEngine {
             if let vpnOutbound {
                 allOutbounds.append(vpnOutbound)
             }
-            allOutbounds.append(["type": "direct", "tag": "direct"])
+            allOutbounds.append(["type": "direct", "tag": "direct", "domain_resolver": "dns-direct"])
             if needsBlockOutbound {
                 allOutbounds.append(["type": "block", "tag": "block"])
             }
@@ -703,6 +712,7 @@ private enum CompilerEngine {
                             "outbounds": allNodeTags,
                             "url": config.settings.effectivePingTestURL,
                             "interval": "10m",
+                            "tolerance": 100,
                             "idle_timeout": "30m",
                         ]
                         autoGroupDictionaries.append(dictionary)
@@ -986,6 +996,56 @@ private enum CompilerEngine {
             }
         }
 
+        private var strictKillSwitchSuppressesDirect: Bool {
+            config.settings.tunnelMode == .tun
+                && config.settings.effectiveKillSwitchEnabled
+                && (hasAnyProxyNode || needsBlockOutbound)
+        }
+
+        private static let localLANSuffixes: Set<String> = [
+            "local",
+            "lan",
+            "localhost",
+            "home.arpa",
+            "internal",
+            "localdomain",
+            "arpa",
+        ]
+
+        private func isLocalLANBypassDomain(_ domain: String) -> Bool {
+            let normalized = domain
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .trimmingCharacters(in: CharacterSet(charactersIn: "."))
+                .lowercased()
+            return Self.localLANSuffixes.contains(normalized)
+        }
+
+        private static let knownPureDomainRuleSetTags: Set<String> = [
+            "roscomvpn-ru",
+            "roscomvpn-whitelist",
+            "roscomvpn-geoblock-ru",
+            "roscomvpn-torrent",
+            "roscomvpn-push",
+            "roscomvpn-ads",
+            "roscomvpn-youtube",
+            "roscomvpn-twitch",
+            "roscomvpn-github",
+            "roscomvpn-steam",
+        ]
+
+        private func isDomainOnlyRuleSetTag(_ tag: String) -> Bool {
+            let lower = tag.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard !lower.isEmpty else {
+                return false
+            }
+            // Strict allowlist: sing-box 1.14 fails to start if any IP/CIDR rule_set
+            // (including unknown custom .srs files) is referenced in dns.rules.
+            if lower.hasPrefix("geosite-") {
+                return true
+            }
+            return Self.knownPureDomainRuleSetTags.contains(lower)
+        }
+
         // MARK: Route
 
         private func buildRouteRules() -> [[String: Any]] {
@@ -1034,7 +1094,7 @@ private enum CompilerEngine {
             // always use the VPN-only selector (never direct), even when defaultUnmatchedDirect == true
             // or activeGlobalTarget == .direct.
             if hasAnyProxyNode || needsBlockOutbound {
-                let remoteRuleSetHosts = Array(Set(config.ruleSets.compactMap { def -> String? in
+                var remoteRuleSetHostSet = Set(config.ruleSets.compactMap { def -> String? in
                     guard def.enabled,
                           trimmed(def.localFileName) == nil,
                           let rawURL = trimmed(def.remoteURL),
@@ -1043,25 +1103,39 @@ private enum CompilerEngine {
                         return nil
                     }
                     return host
-                })).sorted()
-                if !remoteRuleSetHosts.isEmpty {
+                })
+                if !remoteRuleSetHostSet.isEmpty {
+                    // Keep redirect targets allowed by AppViewModel's prefetch delegate routed through vpn-outbound.
+                    remoteRuleSetHostSet.formUnion([
+                        "cdn.jsdelivr.net",
+                        "raw.githubusercontent.com",
+                        "objects.githubusercontent.com",
+                        "github.com",
+                    ])
                     rules.append([
                         "inbound": ["mixed-in"],
                         "process_name": ["NativeVPNApp"],
-                        "domain": remoteRuleSetHosts,
+                        "domain": remoteRuleSetHostSet.sorted(),
                         "outbound": "vpn-outbound",
                     ])
                 }
             }
 
             if config.settings.routingMode != .appOnly {
+                var hostRuleHandledRuleSets: Set<String> = []
                 for hostRule in config.hostRules where hostRule.enabled {
                     let tldFallbacks = geositeTLDFallbacks(for: hostRule)
-                    guard var rule = buildHostMatcher(for: hostRule, allowIPAndPort: true) else {
-                        continue
+                    if hostRule.matchKind == .ruleSet {
+                        for rawValue in hostRule.values {
+                            if let tag = trimmed(rawValue) {
+                                hostRuleHandledRuleSets.insert(tag)
+                            }
+                        }
                     }
-                    applyTarget(hostRule.target, to: &rule)
-                    rules.append(rule)
+                    if var rule = buildHostMatcher(for: hostRule, allowIPAndPort: true) {
+                        applyTarget(hostRule.target, to: &rule)
+                        rules.append(rule)
+                    }
                     for suffixes in tldFallbacks {
                         appendGeositeTLDFallback(
                             suffixes: suffixes,
@@ -1074,14 +1148,22 @@ private enum CompilerEngine {
                 // Auto-emit rules for enabled Rule-Sets not already referenced by an explicit HostRule.
                 for ruleSet in config.ruleSets where ruleSet.enabled {
                     guard let tag = trimmed(ruleSet.tag),
-                          enabledRuleSets[tag] != nil,
-                          !usedRuleSets.contains(tag) else {
+                          let definition = enabledRuleSets[tag],
+                          !usedRuleSets.contains(tag),
+                          !hostRuleHandledRuleSets.contains(tag) else {
                         continue
                     }
-                    usedRuleSets.insert(tag)
-                    var rule: [String: Any] = ["rule_set": [tag]]
-                    applyTarget(ruleSet.effectiveTarget, to: &rule)
-                    rules.append(rule)
+                    if isRuleSetAvailableForCompilation(definition) {
+                        usedRuleSets.insert(tag)
+                        var rule: [String: Any] = ["rule_set": [tag]]
+                        applyTarget(ruleSet.effectiveTarget, to: &rule)
+                        rules.append(rule)
+                    } else {
+                        warnOnce(
+                            key: "uncached-ruleset-\(tag)",
+                            message: "Rule set '\(tag)' is not cached yet; will activate automatically after background prefetch"
+                        )
+                    }
 
                     // Regional geosite rule sets do not cover every TLD, so add their
                     // well-known suffixes (for example .ru / .cn / .ir) as a fallback.
@@ -1186,7 +1268,7 @@ private enum CompilerEngine {
 
         private func geositeTLDSuffixes(forTag rawTag: String) -> [String]? {
             switch rawTag.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-            case "geosite-ru":
+            case "geosite-ru", "roscomvpn-ru":
                 return ["ru", "xn--p1ai", "su"]
             case "geosite-cn":
                 return ["cn"]
@@ -1208,6 +1290,14 @@ private enum CompilerEngine {
         }
 
         private func applyTarget(_ target: RouteTarget, to rule: inout [String: Any]) {
+            if target == .direct && strictKillSwitchSuppressesDirect {
+                warnOnce(
+                    key: "kill-switch-direct-override",
+                    message: "Direct split-tunnel rules are routed through VPN while Kill Switch is enabled to avoid pf blackholing"
+                )
+                rule["outbound"] = "global-proxy"
+                return
+            }
             switch resolveTarget(target) {
             case .reject:
                 rule["action"] = "reject"
@@ -1347,7 +1437,14 @@ private enum CompilerEngine {
         private func resolveRuleSetValues(_ values: [String], source: String) -> [String]? {
             var resolved: [String] = []
             for value in values {
-                if enabledRuleSets[value] != nil {
+                if let definition = enabledRuleSets[value] {
+                    guard isRuleSetAvailableForCompilation(definition) else {
+                        warnOnce(
+                            key: "uncached-ruleset-\(value)",
+                            message: "Rule set '\(value)' is not cached yet; will activate automatically after background prefetch"
+                        )
+                        continue
+                    }
                     if !resolved.contains(value) {
                         resolved.append(value)
                     }
@@ -1479,46 +1576,202 @@ private enum CompilerEngine {
 
             var rules: [[String: Any]] = []
 
-            // Only pure domain matchers belong in dns.rules; sing-box 1.14 rejects any rule_set
-            // containing IP/CIDR entries (such as geoip-ru / geoip-cn / geoip-ir) in DNS rules.
-            for hostRule in config.hostRules where hostRule.enabled && hostRule.target == .direct && hostRule.matchKind != .ruleSet {
-                guard let matcher = buildHostMatcher(for: hostRule, allowIPAndPort: false),
-                      !matcher.isEmpty else {
-                    continue
-                }
-                var dnsRule = matcher
-                dnsRule["action"] = "route"
-                dnsRule["server"] = "dns-direct"
-                rules.append(dnsRule)
-            }
+            if !strictKillSwitchSuppressesDirect {
+                // Match buildRouteRules() priority: app rules are evaluated before host/rule-set rules.
+                for appRule in config.appRules where appRule.enabled && appRule.target == .direct {
+                    let suffixes = cleanList(appRule.domainSuffixes)
+                    var dnsRule: [String: Any] = [:]
+                    guard applyAppMatcher(appRule.matchType, to: &dnsRule) else {
+                        continue
+                    }
+                    if !suffixes.isEmpty {
+                        dnsRule["domain_suffix"] = suffixes
+                    }
+                    dnsRule["action"] = "route"
+                    dnsRule["server"] = "dns-direct"
+                    rules.append(dnsRule)
 
-            for appRule in config.appRules where appRule.enabled && appRule.target == .direct {
-                let suffixes = cleanList(appRule.domainSuffixes)
-                var dnsRule: [String: Any] = [:]
-                guard applyAppMatcher(appRule.matchType, to: &dnsRule) else {
-                    continue
+                    for var extraRule in makeExtraProcessRules(
+                        for: appRule,
+                        domainSuffixes: suffixes
+                    ) {
+                        extraRule["action"] = "route"
+                        extraRule["server"] = "dns-direct"
+                        rules.append(extraRule)
+                    }
                 }
-                if !suffixes.isEmpty {
-                    dnsRule["domain_suffix"] = suffixes
-                }
-                dnsRule["action"] = "route"
-                dnsRule["server"] = "dns-direct"
-                rules.append(dnsRule)
 
-                for var extraRule in makeExtraProcessRules(
-                    for: appRule,
-                    domainSuffixes: suffixes
-                ) {
-                    extraRule["action"] = "route"
-                    extraRule["server"] = "dns-direct"
-                    rules.append(extraRule)
+                // Only pure domain matchers belong in dns.rules; sing-box 1.14 rejects any rule_set
+                // containing IP/CIDR entries (such as geoip-ru / geoip-cn / geoip-ir) in DNS rules.
+                if config.settings.routingMode != .appOnly {
+                    var overriddenRuleSetTags: Set<String> = []
+                    for hostRule in config.hostRules where hostRule.enabled && hostRule.matchKind == .ruleSet {
+                        for rawValue in hostRule.values {
+                            if let tag = trimmed(rawValue) {
+                                overriddenRuleSetTags.insert(tag)
+                            }
+                        }
+                    }
+
+                    let autoDirectDomainRuleSets = config.ruleSets.filter { ruleSet in
+                        guard ruleSet.enabled && ruleSet.effectiveTarget == .direct,
+                              let tag = trimmed(ruleSet.tag),
+                              enabledRuleSets[tag] != nil,
+                              !overriddenRuleSetTags.contains(tag),
+                              isDomainOnlyRuleSetTag(tag) else {
+                            return false
+                        }
+                        return true
+                    }
+
+                    let enabledHostRules = config.hostRules.filter(\.enabled)
+                    func appendProxyDNSRule(matcher: [String: Any]) {
+                        if effectiveFakeIP {
+                            var fakeIPRule = matcher
+                            fakeIPRule["query_type"] = ["A", "AAAA"]
+                            fakeIPRule["action"] = "route"
+                            fakeIPRule["server"] = "dns-fakeip"
+                            fakeIPRule["rewrite_ttl"] = 1
+                            rules.append(fakeIPRule)
+                        }
+                        var remoteRule = matcher
+                        remoteRule["action"] = "route"
+                        remoteRule["server"] = "dns-remote"
+                        rules.append(remoteRule)
+                    }
+
+                    for (index, hostRule) in enabledHostRules.enumerated() {
+                        if hostRule.target == .direct {
+                            if hostRule.matchKind == .ruleSet {
+                                let domainRuleSetTags = cleanList(hostRule.values).filter { tag in
+                                    enabledRuleSets[tag] != nil && isDomainOnlyRuleSetTag(tag)
+                                }
+                                guard !domainRuleSetTags.isEmpty else {
+                                    continue
+                                }
+                                var allUniqueTags: [String] = []
+                                var availableTags: [String] = []
+                                for tag in domainRuleSetTags {
+                                    if !allUniqueTags.contains(tag) {
+                                        allUniqueTags.append(tag)
+                                    }
+                                    if let definition = enabledRuleSets[tag],
+                                       isRuleSetAvailableForCompilation(definition) {
+                                        if !availableTags.contains(tag) {
+                                            availableTags.append(tag)
+                                            usedRuleSets.insert(tag)
+                                        }
+                                    } else {
+                                        warnOnce(
+                                            key: "uncached-ruleset-\(tag)",
+                                            message: "Rule set '\(tag)' is not cached yet; will activate automatically after background prefetch"
+                                        )
+                                    }
+                                }
+                                if !availableTags.isEmpty {
+                                    rules.append([
+                                        "rule_set": availableTags,
+                                        "action": "route",
+                                        "server": "dns-direct",
+                                    ])
+                                }
+                                for tag in allUniqueTags {
+                                    if let suffixes = geositeTLDSuffixes(forTag: tag) {
+                                        rules.append([
+                                            "domain_suffix": suffixes,
+                                            "action": "route",
+                                            "server": "dns-direct",
+                                        ])
+                                    }
+                                }
+                                continue
+                            }
+
+                            guard let matcher = buildHostMatcher(for: hostRule, allowIPAndPort: false),
+                                  !matcher.isEmpty else {
+                                continue
+                            }
+                            var dnsRule = matcher
+                            dnsRule["action"] = "route"
+                            dnsRule["server"] = "dns-direct"
+                            rules.append(dnsRule)
+                        } else if hostRule.target != .block, hasAnyProxy {
+                            // Preserve first-match parity: a Proxy rule above a lower Direct rule
+                            // (e.g. rutracker.ru -> VPN above roscomvpn-ru -> Direct) must resolve
+                            // via FakeIP/dns-remote so it never leaks to ISP dns-direct.
+                            let hasDirectAfter = enabledHostRules[(index + 1)...].contains(where: { $0.target == .direct })
+                                || !autoDirectDomainRuleSets.isEmpty
+                            guard hasDirectAfter else { continue }
+
+                            if hostRule.matchKind == .ruleSet {
+                                let domainRuleSetTags = cleanList(hostRule.values).filter { tag in
+                                    guard let definition = enabledRuleSets[tag],
+                                          isDomainOnlyRuleSetTag(tag) else {
+                                        return false
+                                    }
+                                    if isRuleSetAvailableForCompilation(definition) {
+                                        return true
+                                    }
+                                    warnOnce(
+                                        key: "uncached-ruleset-\(tag)",
+                                        message: "Rule set '\(tag)' is not cached yet; will activate automatically after background prefetch"
+                                    )
+                                    return false
+                                }
+                                guard !domainRuleSetTags.isEmpty else { continue }
+                                var uniqueTags: [String] = []
+                                for tag in domainRuleSetTags where !uniqueTags.contains(tag) {
+                                    uniqueTags.append(tag)
+                                    usedRuleSets.insert(tag)
+                                }
+                                appendProxyDNSRule(matcher: ["rule_set": uniqueTags])
+                            } else if let matcher = buildHostMatcher(for: hostRule, allowIPAndPort: false),
+                                      !matcher.isEmpty {
+                                appendProxyDNSRule(matcher: matcher)
+                            }
+                        }
+                    }
+
+                    for ruleSet in autoDirectDomainRuleSets {
+                        guard let tag = trimmed(ruleSet.tag),
+                              let definition = enabledRuleSets[tag] else { continue }
+                        if isRuleSetAvailableForCompilation(definition) {
+                            usedRuleSets.insert(tag)
+                            rules.append([
+                                "rule_set": [tag],
+                                "action": "route",
+                                "server": "dns-direct",
+                            ])
+                        } else {
+                            warnOnce(
+                                key: "uncached-ruleset-\(tag)",
+                                message: "Rule set '\(tag)' is not cached yet; will activate automatically after background prefetch"
+                            )
+                        }
+                        if let suffixes = geositeTLDSuffixes(forTag: tag) {
+                            rules.append([
+                                "domain_suffix": suffixes,
+                                "action": "route",
+                                "server": "dns-direct",
+                            ])
+                        }
+                    }
                 }
             }
 
             let bypassDomains = cleanList(dnsConfig.fakeIPBypassDomains)
-            if !bypassDomains.isEmpty {
+            let localBypassDomains = bypassDomains.filter { isLocalLANBypassDomain($0) }
+            let remoteBypassDomains = bypassDomains.filter { !isLocalLANBypassDomain($0) }
+            if !localBypassDomains.isEmpty {
                 rules.append([
-                    "domain_suffix": bypassDomains,
+                    "domain_suffix": localBypassDomains,
+                    "action": "route",
+                    "server": "dns-direct",
+                ])
+            }
+            if !remoteBypassDomains.isEmpty {
+                rules.append([
+                    "domain_suffix": remoteBypassDomains,
                     "action": "route",
                     "server": hasAnyProxy ? "dns-remote" : "dns-direct",
                 ])
@@ -1686,7 +1939,9 @@ private enum CompilerEngine {
             var emittedTags: Set<String> = []
             for definition in config.ruleSets where definition.enabled {
                 let tag = definition.tag.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard usedRuleSets.contains(tag), emittedTags.insert(tag).inserted else {
+                guard usedRuleSets.contains(tag),
+                      isRuleSetAvailableForCompilation(definition),
+                      emittedTags.insert(tag).inserted else {
                     continue
                 }
 
@@ -1727,6 +1982,16 @@ private enum CompilerEngine {
                 dictionaries.append(dictionary)
             }
             return dictionaries
+        }
+
+        private func isRuleSetAvailableForCompilation(_ definition: RuleSetDefinition) -> Bool {
+            guard skipUncachedRemoteRuleSets else {
+                return true
+            }
+            if trimmed(definition.localFileName) != nil {
+                return true
+            }
+            return existingLocalRuleSetPath(definition: definition) != nil
         }
 
         private func existingLocalRuleSetPath(
@@ -1792,7 +2057,11 @@ private enum CompilerEngine {
             case .global:
                 finalTag = "global-proxy"
             case .rule:
-                finalTag = config.settings.defaultUnmatchedDirect ? "direct" : "global-proxy"
+                if strictKillSwitchSuppressesDirect {
+                    finalTag = "global-proxy"
+                } else {
+                    finalTag = config.settings.defaultUnmatchedDirect ? "direct" : "global-proxy"
+                }
             }
 
             var route: [String: Any] = [

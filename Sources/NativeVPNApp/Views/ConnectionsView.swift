@@ -9,6 +9,7 @@ struct ConnectionsView: View {
     @State private var selectedConnectionID: String?
     @State private var filterText = ""
     @State private var copiedLogsRecently = false
+    @State private var showingResetTrafficConfirm = false
     @State private var sortColumnKey: String? = nil
     @State private var sortAscending = false
 
@@ -21,6 +22,7 @@ struct ConnectionsView: View {
 
         VStack(spacing: 0) {
             header
+            trafficUsageBar
             ViewStatusBanner()
 
             if viewModel.isConnected {
@@ -131,6 +133,97 @@ struct ConnectionsView: View {
             viewModel.isConnectionsPaused = false
             viewModel.setConnectionsTabActive(false)
         }
+        .alert(
+            L10n.t("connections.traffic.reset_title", language),
+            isPresented: $showingResetTrafficConfirm
+        ) {
+            Button(L10n.t("common.cancel", language), role: .cancel) {}
+            Button(
+                L10n.t("connections.traffic.reset_confirm", language),
+                role: .destructive
+            ) {
+                viewModel.resetTrafficUsage()
+            }
+        } message: {
+            Text(L10n.t("connections.traffic.reset_message", language))
+        }
+    }
+
+    private var trafficUsageBar: some View {
+        let today = viewModel.trafficLedger.today()
+        let month = viewModel.trafficLedger.thisMonth()
+        let allTime = viewModel.trafficLedger.allTime
+
+        return HStack(spacing: 12) {
+            trafficPeriodItem(
+                label: L10n.t("connections.traffic.today", language),
+                bucket: today,
+                showDirectionDetail: true
+            )
+
+            Divider()
+                .frame(height: 12)
+
+            trafficPeriodItem(
+                label: L10n.t("connections.traffic.month", language),
+                bucket: month,
+                showDirectionDetail: false
+            )
+
+            Divider()
+                .frame(height: 12)
+
+            trafficPeriodItem(
+                label: L10n.t("connections.traffic.all_time", language),
+                bucket: allTime,
+                showDirectionDetail: false
+            )
+
+            Spacer(minLength: 8)
+
+            Button {
+                showingResetTrafficConfirm = true
+            } label: {
+                Label(
+                    L10n.t("connections.traffic.reset", language),
+                    systemImage: "arrow.counterclockwise"
+                )
+                .font(.caption)
+            }
+            .buttonStyle(.borderless)
+            .foregroundStyle(.secondary)
+            .disabled(allTime.total == 0)
+            .help(L10n.t("connections.traffic.reset_help", language))
+        }
+        .padding(.horizontal, UISpacing.md)
+        .padding(.vertical, 6)
+        .background(Color.secondary.opacity(0.06))
+        .clipShape(RoundedRectangle(cornerRadius: 7))
+        .padding(.horizontal, UISpacing.lg)
+        .padding(.bottom, UISpacing.sm)
+    }
+
+    private func trafficPeriodItem(
+        label: String,
+        bucket: TrafficBucket,
+        showDirectionDetail: Bool
+    ) -> some View {
+        let up = UIFormat.bytes(bucket.upload)
+        let down = UIFormat.bytes(bucket.download)
+        return HStack(spacing: 4) {
+            Text(label)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Text(UIFormat.bytes(bucket.total))
+                .font(.caption.weight(.semibold).monospacedDigit())
+                .foregroundStyle(.primary)
+            if showDirectionDetail && bucket.total > 0 {
+                Text("(↑ \(up) / ↓ \(down))")
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .help("\(label): ↑ \(up) / ↓ \(down)")
     }
 
     private var filteredConnections: [ClashConnection] {

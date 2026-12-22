@@ -366,6 +366,7 @@ struct AppIconView: View {
 @MainActor
 struct ConnectionHeaderBar: View {
     @EnvironmentObject private var viewModel: AppViewModel
+    @State private var showingSiteCheckup = false
 
     private var statusColor: Color {
         switch viewModel.connectionState {
@@ -413,6 +414,22 @@ struct ConnectionHeaderBar: View {
                 if viewModel.isBusy {
                     ProgressView()
                         .controlSize(.small)
+                }
+
+                if viewModel.isConnected {
+                    let helpText = L10n.t("checkup.button_help", viewModel.language)
+                    Button {
+                        showingSiteCheckup = true
+                    } label: {
+                        Image(systemName: "stethoscope")
+                            .font(.body)
+                            .foregroundStyle(.secondary)
+                            .frame(width: 26, height: 26)
+                            .contentShape(RoundedRectangle(cornerRadius: UISpacing.innerRadius))
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel(helpText)
+                    .help(helpText)
                 }
 
                 Button {
@@ -468,6 +485,32 @@ struct ConnectionHeaderBar: View {
             .padding(.vertical, 7)
             .background(Color(nsColor: .windowBackgroundColor))
 
+            if viewModel.isConnected && viewModel.activeNodeUnreachable {
+                let language = viewModel.language
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.orange)
+                    Text(L10n.t("connection.server_unreachable", language))
+                        .font(.caption)
+                    Spacer()
+                    Button {
+                        Task { await viewModel.switchToFastestAvailableServer() }
+                    } label: {
+                        if viewModel.isCheckingActiveNode {
+                            ProgressView()
+                                .controlSize(.mini)
+                        } else {
+                            Text(L10n.t("connection.switch_best_server", language))
+                        }
+                    }
+                    .controlSize(.small)
+                    .disabled(viewModel.isCheckingActiveNode)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 6)
+                .background(Color.orange.opacity(0.12))
+            }
+
             if viewModel.config.settings.tunnelMode == .tun && !viewModel.daemonReachable && !viewModel.isConnected {
                 let language = viewModel.language
                 HStack(spacing: 8) {
@@ -500,6 +543,9 @@ struct ConnectionHeaderBar: View {
             }
 
             Divider()
+        }
+        .sheet(isPresented: $showingSiteCheckup) {
+            SiteCheckupSheet()
         }
     }
 }

@@ -41,6 +41,75 @@ private enum RemainingTrafficChoice: Hashable {
     case appOnly
 }
 
+private enum RuleSetFolder: String, CaseIterable, Identifiable {
+    case russia
+    case services
+    case ads
+    case china
+    case iran
+    case custom
+
+    var id: String { rawValue }
+
+    var titleKey: String {
+        switch self {
+        case .russia: return "rules.folder.russia"
+        case .services: return "rules.folder.services"
+        case .ads: return "rules.folder.ads"
+        case .china: return "rules.folder.china"
+        case .iran: return "rules.folder.iran"
+        case .custom: return "rules.folder.custom"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .russia: return "globe.europe.africa"
+        case .services: return "sparkles"
+        case .ads: return "hand.raised"
+        case .china: return "globe.asia.australia"
+        case .iran: return "globe.central.south.asia"
+        case .custom: return "folder.badge.plus"
+        }
+    }
+
+    static func ordered(for language: AppLanguage) -> [RuleSetFolder] {
+        switch language {
+        case .zhHans:
+            return [.china, .services, .ads, .russia, .iran, .custom]
+        case .fa:
+            return [.iran, .services, .ads, .russia, .china, .custom]
+        default:
+            return [.russia, .services, .ads, .china, .iran, .custom]
+        }
+    }
+
+    static func classify(_ ruleSet: RuleSetDefinition) -> RuleSetFolder {
+        let tag = ruleSet.tag
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        switch tag {
+        case "geosite-ru", "geoip-ru",
+             "roscomvpn-direct", "roscomvpn-ru", "roscomvpn-geoblock-ru",
+             "roscomvpn-whitelist", "roscomvpn-whitelist-ip",
+             "roscomvpn-torrent", "roscomvpn-push":
+            return .russia
+        case "geosite-ai", "geosite-apple", "geosite-telegram",
+             "roscomvpn-youtube", "roscomvpn-twitch",
+             "roscomvpn-github", "roscomvpn-steam":
+            return .services
+        case "geosite-ads", "roscomvpn-ads", "category-ads-all":
+            return .ads
+        case "geosite-cn", "geoip-cn":
+            return .china
+        case "geosite-ir", "geoip-ir":
+            return .iran
+        default:
+            return .custom
+        }
+    }
+}
+
 @MainActor
 struct RulesView: View {
     @EnvironmentObject private var viewModel: AppViewModel
@@ -58,6 +127,7 @@ struct RulesView: View {
     @State private var isListContainerDropTargeted = false
     @State private var isEmptyDropTargeted = false
     @State private var isOutsideRemoveTargeted = false
+    @State private var expandedLibraryFolders: Set<RuleSetFolder> = []
 
     private var language: AppLanguage {
         viewModel.language
@@ -138,6 +208,9 @@ struct RulesView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: UISpacing.xl) {
                         priorityBar
+                        if hasKillSwitchDirectConflict {
+                            killSwitchDirectWarning
+                        }
                         if viewModel.config.settings.routingMode == .appOnly {
                             appOnlyWarning
                         }
@@ -237,6 +310,42 @@ struct RulesView: View {
         .overlay(
             RoundedRectangle(cornerRadius: 8)
                 .stroke(Color.accentColor.opacity(0.18), lineWidth: 1)
+        )
+    }
+
+    private var hasKillSwitchDirectConflict: Bool {
+        let settings = viewModel.config.settings
+        guard settings.effectiveKillSwitchEnabled, settings.tunnelMode == .tun else {
+            return false
+        }
+        return settings.defaultUnmatchedDirect
+            || viewModel.config.hostRules.contains(where: { $0.enabled && $0.target == .direct })
+            || viewModel.config.appRules.contains(where: { $0.enabled && $0.target == .direct })
+            || viewModel.config.ruleSets.contains(where: { $0.enabled && $0.effectiveTarget == .direct })
+    }
+
+    private var killSwitchDirectWarning: some View {
+        HStack(spacing: 8) {
+            Label(
+                L10n.t("rules.kill_switch_direct_warning", language),
+                systemImage: "exclamationmark.shield.fill"
+            )
+            .font(.callout)
+            .foregroundStyle(.orange)
+            .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 8)
+            Button(L10n.t("rules.disable_kill_switch", language)) {
+                viewModel.setKillSwitchEnabled(false)
+            }
+            .controlSize(.small)
+        }
+        .padding(UISpacing.md)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.orange.opacity(0.12))
+        .clipShape(RoundedRectangle(cornerRadius: UISpacing.cardRadius))
+        .overlay(
+            RoundedRectangle(cornerRadius: UISpacing.cardRadius)
+                .stroke(Color.orange.opacity(0.32), lineWidth: 1)
         )
     }
 
@@ -512,7 +621,21 @@ struct RulesView: View {
     }
 
     private var ruleSetLibrarySection: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let activeRuleSetTags: Set<String> = Set(
+            viewModel.config.hostRules
+                .filter { $0.matchKind == .ruleSet }
+                .flatMap(\.values)
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+        )
+        let grouped = Dictionary(
+            grouping: viewModel.config.ruleSets,
+            by: RuleSetFolder.classify
+        )
+        let orderedFolders = RuleSetFolder.ordered(for: language)
+            .filter { !(grouped[$0]?.isEmpty ?? true) }
+
+        return VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(L10n.t("rules.library_title", language))
@@ -524,6 +647,7 @@ struct RulesView: View {
                 }
                 Spacer(minLength: 8)
                 Button(L10n.t("rules.custom_ruleset", language)) {
+                    expandedLibraryFolders.insert(.custom)
                     ruleSetEditor = RuleSetEditorRequest(ruleSet: nil)
                 }
             }
@@ -533,10 +657,97 @@ struct RulesView: View {
                     L10n.t("rules.library_empty", language)
                 )
             } else {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(orderedFolders) { folder in
+                        let items = grouped[folder] ?? []
+                        let activeCount = items.reduce(into: 0) { count, item in
+                            let tag = item.tag.trimmingCharacters(in: .whitespacesAndNewlines)
+                            if activeRuleSetTags.contains(tag) {
+                                count += 1
+                            }
+                        }
+                        ruleSetFolderCard(
+                            folder: folder,
+                            items: items,
+                            activeCount: activeCount
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private func ruleSetFolderCard(
+        folder: RuleSetFolder,
+        items: [RuleSetDefinition],
+        activeCount: Int
+    ) -> some View {
+        let isExpanded = expandedLibraryFolders.contains(folder)
+
+        return VStack(alignment: .leading, spacing: 0) {
+            Button {
+                withAnimation(.easeInOut(duration: 0.16)) {
+                    if isExpanded {
+                        expandedLibraryFolders.remove(folder)
+                    } else {
+                        expandedLibraryFolders.insert(folder)
+                    }
+                }
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                        .frame(width: 12)
+
+                    Image(systemName: folder.systemImage)
+                        .font(.callout)
+                        .foregroundStyle(Color.accentColor)
+                        .frame(width: 18)
+
+                    Text(L10n.t(folder.titleKey, language))
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
+
+                    Spacer(minLength: 8)
+
+                    if activeCount > 0 {
+                        Text(
+                            L10n.format(
+                                "rules.folder.in_rules_count",
+                                language,
+                                String(activeCount)
+                            )
+                        )
+                        .font(.caption2.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(Color.accentColor)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(Color.accentColor.opacity(0.12))
+                        .clipShape(Capsule())
+                    }
+
+                    Text("\(items.count)")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(Color.secondary.opacity(0.10))
+                        .clipShape(Capsule())
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if isExpanded {
                 LazyVGrid(
                     columns: [
                         GridItem(
-                            .adaptive(minimum: 330, maximum: 470),
+                            .adaptive(minimum: 320, maximum: 460),
                             spacing: 8,
                             alignment: .top
                         ),
@@ -544,7 +755,7 @@ struct RulesView: View {
                     alignment: .leading,
                     spacing: 8
                 ) {
-                    ForEach(viewModel.config.ruleSets) { ruleSet in
+                    ForEach(items) { ruleSet in
                         RuleSetLibraryCard(
                             ruleSet: ruleSet,
                             onAdd: {
@@ -558,8 +769,16 @@ struct RulesView: View {
                         )
                     }
                 }
+                .padding(.horizontal, 10)
+                .padding(.bottom, 10)
             }
         }
+        .background(Color.secondary.opacity(0.05))
+        .clipShape(RoundedRectangle(cornerRadius: 9))
+        .overlay(
+            RoundedRectangle(cornerRadius: 9)
+                .stroke(Color.secondary.opacity(0.14), lineWidth: 1)
+        )
     }
 
     private func emptyCard(_ text: String) -> some View {
@@ -1305,6 +1524,7 @@ private struct RuleSetEditorSheet: View {
     @State private var displayName: String
     @State private var remoteURL: String
     @State private var localFileName: String
+    @State private var target: RouteTarget
     @State private var validationError: String?
     @FocusState private var isTagFocused: Bool
 
@@ -1322,6 +1542,7 @@ private struct RuleSetEditorSheet: View {
         _displayName = State(initialValue: initialDisplayName)
         _remoteURL = State(initialValue: existing?.remoteURL ?? "")
         _localFileName = State(initialValue: existing?.localFileName ?? "")
+        _target = State(initialValue: existing?.effectiveTarget ?? .globalProxy)
     }
 
     var body: some View {
@@ -1366,6 +1587,12 @@ private struct RuleSetEditorSheet: View {
                 text: $localFileName,
                 placeholder: "custom.srs"
             )
+            HStack(alignment: .top) {
+                Text(L10n.t("rules.ruleset_editor.target", language))
+                    .frame(width: 170, alignment: .leading)
+                RouteTargetPicker(target: $target)
+                    .frame(maxWidth: 340, alignment: .leading)
+            }
 
             if let validationError {
                 Text(validationError)
@@ -1446,7 +1673,7 @@ private struct RuleSetEditorSheet: View {
             remoteURL: cleanURL,
             localFileName: cleanLocalFile.isEmpty ? nil : cleanLocalFile,
             enabled: existing?.enabled ?? false,
-            target: existing?.target
+            target: target
         )
         viewModel.upsertRuleSet(definition)
         dismiss()

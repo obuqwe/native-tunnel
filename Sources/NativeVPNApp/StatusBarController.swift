@@ -10,6 +10,8 @@ final class StatusBarController: NSObject, NSMenuDelegate {
 
     private var statusItem: NSStatusItem?
     private var menu: NSMenu?
+    private weak var activeStatusMenuItem: NSMenuItem?
+    private var menuRefreshTask: Task<Void, Never>?
     private var actionTargets: [MenuActionTarget] = []
     private var cancellables = Set<AnyCancellable>()
 
@@ -59,30 +61,56 @@ final class StatusBarController: NSObject, NSMenuDelegate {
                 }
             }
             .store(in: &cancellables)
+
+        Publishers.CombineLatest(
+            viewModel.$uiPhysFootprintBytes,
+            viewModel.$corePhysFootprintBytes
+        )
+        .throttle(for: .seconds(1), scheduler: RunLoop.main, latest: true)
+        .sink { [weak self] _ in
+            self?.updateTooltip()
+        }
+        .store(in: &cancellables)
     }
 
-    func menuNeedsUpdate(_ menu: NSMenu) {
-        viewModel.refreshUIMemory()
-        menu.removeAllItems()
-        actionTargets.removeAll(keepingCapacity: true)
-
-        let language = viewModel.language
-        let vm = viewModel
+    private func formattedStatusLine(language: AppLanguage) -> String {
         let ramLine = L10n.format(
             "statusbar.ram_line",
             language,
             UIFormat.megabytes(viewModel.uiPhysFootprintBytes),
             UIFormat.megabytes(viewModel.corePhysFootprintBytes)
         )
-        let statusTitle = L10n.format(
+        return L10n.format(
             "statusbar.status_line",
             language,
             viewModel.connectionStatusTitle,
             ramLine
         )
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        viewModel.refreshUIMemory()
+        menuRefreshTask?.cancel()
+        menu.removeAllItems()
+        actionTargets.removeAll(keepingCapacity: true)
+
+        let language = viewModel.language
+        let vm = viewModel
+        let statusTitle = formattedStatusLine(language: language)
         let statusItem = NSMenuItem(title: statusTitle, action: nil, keyEquivalent: "")
         statusItem.isEnabled = false
         menu.addItem(statusItem)
+        activeStatusMenuItem = statusItem
+
+        menuRefreshTask = Task { @MainActor [weak self] in
+            await vm.refreshRuntimeStatusNow()
+            vm.refreshUIMemory()
+            guard !Task.isCancelled, let self else { return }
+            self.activeStatusMenuItem?.title = self.formattedStatusLine(
+                language: self.viewModel.language
+            )
+            self.updateTooltip()
+        }
 
         if let mode = viewModel.activeTunnelMode {
             let modeItem = NSMenuItem(
@@ -225,6 +253,9 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     }
 
     func menuDidClose(_ menu: NSMenu) {
+        menuRefreshTask?.cancel()
+        menuRefreshTask = nil
+        activeStatusMenuItem = nil
         // AppKit dispatches the selected item's action after `menuDidClose(_:)`,
         // so release the item targets on the next main-queue turn.
         DispatchQueue.main.async { [weak self, weak menu] in
@@ -263,9 +294,13 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             image = templateImage
         }
 
-        let language = viewModel.language
         statusItem?.button?.image = image
         statusItem?.button?.imagePosition = .imageOnly
+        updateTooltip()
+    }
+
+    private func updateTooltip() {
+        let language = viewModel.language
         var tooltip = L10n.format(
             "statusbar.tooltip",
             language,

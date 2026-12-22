@@ -8,6 +8,8 @@ struct SessionStateMarker: Codable, Sendable, Equatable {
     let systemProxyEnabled: Bool
     let networkServices: [String]
     let tunMode: Bool
+    let originalDNSByService: [String: [String]]?
+    let tunDNSConfigured: Bool?
 }
 
 enum NetworkRecoveryError: Error, LocalizedError, Sendable {
@@ -43,9 +45,11 @@ enum NetworkRecoveryError: Error, LocalizedError, Sendable {
 final class NetworkRecovery: @unchecked Sendable {
     private static let networksetupPath = "/usr/sbin/networksetup"
     private static let scutilPath = "/usr/sbin/scutil"
+    private static let ipconfigPath = "/usr/sbin/ipconfig"
     private static let dscacheutilPath = "/usr/bin/dscacheutil"
     private static let killallPath = "/usr/bin/killall"
 
+    static let tunDNSIPv4 = "172.19.0.2"
     private static let stuckTUNIPv4 = "172.19.0.1"
     private static let stuckTUNIPv6 = "fdfe:dcba:9876::1"
 
@@ -131,7 +135,7 @@ final class NetworkRecovery: @unchecked Sendable {
 
             log("recovering stale network session state")
             disableSystemProxies(for: services)
-            clearStaleDNSOverrides(for: services)
+            restoreDNS(from: marker, services: services)
         }
 
         flushDNSCache()
@@ -159,13 +163,54 @@ final class NetworkRecovery: @unchecked Sendable {
             }
         }
 
-        let services = systemProxyEnabled
+        let services = (systemProxyEnabled || tunMode)
             ? enumerateEnabledNetworkServices()
             : []
+
+        var originalDNSByService: [String: [String]]?
+        if tunMode {
+            let previousMarker = currentMarker
+                ?? (SecureFileIO.fileExists(markerPath) ? readMarkerUnlocked() : nil)
+            let previousBackup = previousMarker?.tunDNSConfigured == true
+                ? (previousMarker?.originalDNSByService ?? [:])
+                : [:]
+            var backup: [String: [String]] = [:]
+            for service in services {
+                let current = runNetworkSetup(["-getdnsservers", service])
+                guard current.succeeded else {
+                    if let existing = previousBackup[service] {
+                        backup[service] = existing
+                    } else {
+                        log(
+                            "warning: unable to read current DNS for '\(service)': \(compactDiagnostic(current))"
+                        )
+                    }
+                    continue
+                }
+                if containsTUNDNS(current.output, address: Self.tunDNSIPv4),
+                   let existing = previousBackup[service] {
+                    backup[service] = existing
+                    continue
+                }
+                if current.output.lowercased().contains("aren't any dns servers") {
+                    backup[service] = []
+                } else {
+                    let nonTUNLines = current.output
+                        .split(whereSeparator: \.isNewline)
+                        .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                        .filter { !$0.isEmpty && !containsStuckTUNDNS($0) }
+                    backup[service] = nonTUNLines
+                }
+            }
+            originalDNSByService = backup
+        }
+
         let marker = SessionStateMarker(
             systemProxyEnabled: systemProxyEnabled,
             networkServices: services,
-            tunMode: tunMode
+            tunMode: tunMode,
+            originalDNSByService: originalDNSByService,
+            tunDNSConfigured: false
         )
 
         // Journal the session before mutating system networking state so a
@@ -178,59 +223,90 @@ final class NetworkRecovery: @unchecked Sendable {
         }
         currentMarker = marker
 
-        guard systemProxyEnabled else {
-            return
-        }
-        guard let proxyPort else {
-            return
-        }
+        if systemProxyEnabled, let proxyPort {
+            var failures: [String] = []
+            for service in services {
+                let protocolCommands: [(set: String, state: String)] = [
+                    ("setwebproxy", "setwebproxystate"),
+                    ("setsecurewebproxy", "setsecurewebproxystate"),
+                    ("setsocksfirewallproxy", "setsocksfirewallproxystate"),
+                ]
+                for command in protocolCommands {
+                    let setResult = runNetworkSetup([
+                        command.set,
+                        service,
+                        "127.0.0.1",
+                        String(proxyPort),
+                    ])
+                    guard setResult.succeeded else {
+                        failures.append(
+                            "\(service) \(command.set): \(compactDiagnostic(setResult))"
+                        )
+                        continue
+                    }
 
-        var failures: [String] = []
-        for service in services {
-            let protocolCommands: [(set: String, state: String)] = [
-                ("setwebproxy", "setwebproxystate"),
-                ("setsecurewebproxy", "setsecurewebproxystate"),
-                ("setsocksfirewallproxy", "setsocksfirewallproxystate"),
-            ]
-            for command in protocolCommands {
-                let setResult = runNetworkSetup([
-                    command.set,
-                    service,
-                    "127.0.0.1",
-                    String(proxyPort),
-                ])
-                guard setResult.succeeded else {
-                    failures.append(
-                        "\(service) \(command.set): \(compactDiagnostic(setResult))"
-                    )
-                    continue
+                    let stateResult = runNetworkSetup([
+                        command.state,
+                        service,
+                        "on",
+                    ])
+                    if !stateResult.succeeded {
+                        failures.append(
+                            "\(service) \(command.state): \(compactDiagnostic(stateResult))"
+                        )
+                    }
                 }
+            }
 
-                let stateResult = runNetworkSetup([
-                    command.state,
+            if !failures.isEmpty {
+                disableSystemProxies(for: services)
+                restoreDNS(from: marker, services: services)
+                try? SecureFileIO.removeIfExists(markerPath)
+                currentMarker = nil
+                flushDNSCache()
+                throw NetworkRecoveryError.proxyConfigurationFailed(
+                    failures.joined(separator: "; ")
+                )
+            }
+
+            log("enabled system proxy on \(services.count) network service(s) at 127.0.0.1:\(proxyPort)")
+        }
+
+        if tunMode {
+            var tunDNSSuccessCount = 0
+            for service in services {
+                let result = runNetworkSetup([
+                    "-setdnsservers",
                     service,
-                    "on",
+                    Self.tunDNSIPv4,
                 ])
-                if !stateResult.succeeded {
-                    failures.append(
-                        "\(service) \(command.state): \(compactDiagnostic(stateResult))"
+                if result.succeeded {
+                    tunDNSSuccessCount += 1
+                } else {
+                    log(
+                        "warning: failed to set TUN DNS for '\(service)': \(compactDiagnostic(result))"
                     )
                 }
             }
-        }
 
-        if !failures.isEmpty {
-            disableSystemProxies(for: services)
-            clearStaleDNSOverrides(for: services)
-            try? SecureFileIO.removeIfExists(markerPath)
-            currentMarker = nil
-            flushDNSCache()
-            throw NetworkRecoveryError.proxyConfigurationFailed(
-                failures.joined(separator: "; ")
-            )
+            if tunDNSSuccessCount > 0 {
+                let updatedMarker = SessionStateMarker(
+                    systemProxyEnabled: systemProxyEnabled,
+                    networkServices: services,
+                    tunMode: tunMode,
+                    originalDNSByService: originalDNSByService,
+                    tunDNSConfigured: true
+                )
+                if let data = try? JSONEncoder().encode(updatedMarker) {
+                    try? SecureFileIO.writeAtomically(data, to: markerPath, mode: 0o600)
+                }
+                currentMarker = updatedMarker
+                flushDNSCache()
+                log("enabled TUN DNS (\(Self.tunDNSIPv4)) on \(tunDNSSuccessCount) network service(s)")
+            } else {
+                log("warning: could not set TUN DNS (\(Self.tunDNSIPv4)) on any network service")
+            }
         }
-
-        log("enabled system proxy on \(services.count) network service(s) at 127.0.0.1:\(proxyPort)")
     }
 
     /// Cleanly disables daemon-managed system proxies, removes stale TUN DNS
@@ -256,8 +332,8 @@ final class NetworkRecovery: @unchecked Sendable {
             if marker.systemProxyEnabled {
                 disableSystemProxies(for: services)
             }
-            if marker.tunMode {
-                clearStaleDNSOverrides(for: services)
+            if marker.tunMode || marker.originalDNSByService != nil {
+                restoreDNS(from: marker, services: services)
             }
         } else if markerExists {
             // Corrupt marker: conservatively turn proxies off for active services.
@@ -489,7 +565,104 @@ final class NetworkRecovery: @unchecked Sendable {
         }
     }
 
+    func detectSystemUpstreamDNS() -> String? {
+        sessionLock.lock()
+        let marker = currentMarker
+            ?? (SecureFileIO.fileExists(markerPath) ? readMarkerUnlocked() : nil)
+        sessionLock.unlock()
+
+        if let originalByService = marker?.originalDNSByService {
+            let candidates = originalByService.keys.sorted().flatMap {
+                originalByService[$0] ?? []
+            }
+            if let preferred = Self.selectPreferredUpstreamDNS(from: candidates) {
+                return preferred
+            }
+        }
+
+        var interfaces: [String] = []
+        if let active = activeInterface, !active.isEmpty {
+            interfaces.append(active)
+        }
+        if !interfaces.contains("en0") {
+            interfaces.append("en0")
+        }
+
+        for iface in interfaces {
+            let result = CommandRunner.run(
+                executable: Self.ipconfigPath,
+                arguments: ["getoption", iface, "domain_name_server"],
+                timeout: 5
+            )
+            guard result.succeeded else {
+                continue
+            }
+            let separators = CharacterSet.whitespacesAndNewlines
+                .union(CharacterSet(charactersIn: ","))
+            let candidates = result.output.components(separatedBy: separators)
+            if let preferred = Self.selectPreferredUpstreamDNS(from: candidates) {
+                return preferred
+            }
+        }
+
+        let scutilResult = CommandRunner.run(
+            executable: Self.scutilPath,
+            arguments: ["--dns"],
+            timeout: 5
+        )
+        if scutilResult.succeeded {
+            var candidates: [String] = []
+            for rawLine in scutilResult.output.split(whereSeparator: \.isNewline) {
+                let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard line.hasPrefix("nameserver["),
+                      let colonIndex = line.firstIndex(of: ":") else {
+                    continue
+                }
+                let value = line[line.index(after: colonIndex)...]
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                candidates.append(value)
+            }
+            if let preferred = Self.selectPreferredUpstreamDNS(from: candidates) {
+                return preferred
+            }
+        }
+
+        return nil
+    }
+
+    private func restoreDNS(from marker: SessionStateMarker?, services: [String]) {
+        var restoredServices = Set<String>()
+        if let originalDNSByService = marker?.originalDNSByService {
+            for service in originalDNSByService.keys.sorted() {
+                let servers = originalDNSByService[service] ?? []
+                let args: [String]
+                if servers.isEmpty {
+                    args = ["-setdnsservers", service, "Empty"]
+                } else {
+                    args = ["-setdnsservers", service] + servers
+                }
+                let result = runNetworkSetup(args)
+                if result.succeeded {
+                    restoredServices.insert(service)
+                } else {
+                    log(
+                        "warning: failed to restore DNS for '\(service)': \(compactDiagnostic(result))"
+                    )
+                }
+            }
+            if !restoredServices.isEmpty {
+                log("restored original DNS on \(restoredServices.count) network service(s)")
+            }
+        }
+
+        let remainingServices = services.filter { !restoredServices.contains($0) }
+        clearStaleDNSOverrides(for: remainingServices)
+    }
+
     private func clearStaleDNSOverrides(for services: [String]) {
+        guard !services.isEmpty else {
+            return
+        }
         let resolverSnapshot = CommandRunner.run(
             executable: Self.scutilPath,
             arguments: ["--dns"],
@@ -521,15 +694,67 @@ final class NetworkRecovery: @unchecked Sendable {
         }
     }
 
-    private func containsStuckTUNDNS(_ text: String) -> Bool {
+    private func containsTUNDNS(_ text: String, address: String) -> Bool {
         let separators = CharacterSet.whitespacesAndNewlines
             .union(CharacterSet(charactersIn: ",[]()\""))
+        let needle = address.lowercased()
         for candidate in text.lowercased().components(separatedBy: separators) {
-            if candidate == Self.stuckTUNIPv4 || candidate == Self.stuckTUNIPv6 {
+            if candidate == needle {
                 return true
             }
         }
         return false
+    }
+
+    private func containsStuckTUNDNS(_ text: String) -> Bool {
+        let separators = CharacterSet.whitespacesAndNewlines
+            .union(CharacterSet(charactersIn: ",[]()\""))
+        for candidate in text.lowercased().components(separatedBy: separators) {
+            if candidate == Self.stuckTUNIPv4
+                || candidate == Self.tunDNSIPv4
+                || candidate == Self.stuckTUNIPv6 {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func selectPreferredUpstreamDNS(from candidates: [String]) -> String? {
+        var firstIPv6: String?
+        for raw in candidates {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            let lower = trimmed.lowercased()
+            if isValidUpstreamIPv4(trimmed) {
+                return trimmed
+            }
+            if firstIPv6 == nil, isValidUpstreamIPv6(lower) {
+                firstIPv6 = trimmed
+            }
+        }
+        return firstIPv6
+    }
+
+    private static func isValidUpstreamIPv4(_ candidate: String) -> Bool {
+        if candidate == "0.0.0.0"
+            || candidate.hasPrefix("127.")
+            || candidate.hasPrefix("198.18.")
+            || candidate.hasPrefix("198.19.")
+            || candidate.hasPrefix("172.19.0.") {
+            return false
+        }
+        var addr = in_addr()
+        return candidate.withCString { inet_pton(AF_INET, $0, &addr) } == 1
+    }
+
+    private static func isValidUpstreamIPv6(_ lowerCandidate: String) -> Bool {
+        if lowerCandidate == "::1"
+            || lowerCandidate == "::"
+            || lowerCandidate.hasPrefix("fdfe:dcba:9876::") {
+            return false
+        }
+        var addr = in6_addr()
+        return lowerCandidate.withCString { inet_pton(AF_INET6, $0, &addr) } == 1
     }
 
     private func flushDNSCache() {

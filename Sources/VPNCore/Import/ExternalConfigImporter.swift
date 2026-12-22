@@ -1484,7 +1484,13 @@ public enum ExternalConfigImporter {
 
     private static func mapExternalTarget(_ raw: String) -> RouteTarget {
         let lower = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if lower == "direct" || lower == "freedom" || lower == "bypass" {
+        if lower == "direct"
+            || lower == "freedom"
+            || lower == "bypass"
+            || lower == "direct_ru"
+            || lower == "ru_direct"
+            || lower == "domestic"
+            || lower == "russia" {
             return .direct
         }
         if lower == "reject" || lower == "reject-drop" || lower == "block" || lower == "blackhole" {
@@ -1506,12 +1512,10 @@ public enum ExternalConfigImporter {
             return "geosite-apple"
         case "ads", "category-ads", "category-ads-all", "geosite-ads":
             return "geosite-ads"
-        case "openai", "geosite-openai":
-            return "geosite-openai"
+        case "openai", "geosite-openai", "category-ai-!cn", "ai", "geosite-ai":
+            return "geosite-ai"
         case "telegram", "geosite-telegram":
             return "geosite-telegram"
-        case "category-ai-!cn", "ai", "geosite-ai":
-            return "geosite-ai"
         default:
             return nil
         }
@@ -1531,8 +1535,18 @@ public enum ExternalConfigImporter {
         }
     }
 
+    private static let builtInRoscomVPNTags: Set<String> = Set(
+        NativeVPNConfig.defaultRuleSets()
+            .map { $0.tag.lowercased() }
+            .filter { $0.hasPrefix("roscomvpn-") }
+    )
+
     private static func mapRuleSetTag(_ raw: String) -> String? {
-        mapGeositeTag(raw) ?? mapGeoIPTag(raw)
+        let lower = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if builtInRoscomVPNTags.contains(lower) {
+            return lower
+        }
+        return mapGeositeTag(raw) ?? mapGeoIPTag(raw)
     }
 
     private static func extractAppBundleFromRegex(_ pattern: String) -> String? {

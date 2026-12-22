@@ -431,6 +431,7 @@ extension AppViewModel {
             return
         }
         let language = config.settings.effectiveLanguage
+        activeNodeUnreachable = false
 
         mutateConfig(reload: false) { config in
             guard let index = config.subscriptions.firstIndex(where: {
@@ -492,6 +493,7 @@ extension AppViewModel {
                 try await client.selectProxy(group: "global-proxy", proxy: nodeTag)
             }
             statusMessage = L10n.format("status.active_server", language, node.name)
+            scheduleActiveNodeHealthCheck()
         } catch {
             errorMessage = L10n.format(
                 "error.switch_server",
@@ -504,6 +506,7 @@ extension AppViewModel {
     func selectSubscriptionAuto(subscriptionID: UUID) async {
         guard let subscription = subscription(withID: subscriptionID) else { return }
         let language = config.settings.effectiveLanguage
+        activeNodeUnreachable = false
 
         mutateConfig(reload: false) { config in
             guard let index = config.subscriptions.firstIndex(where: {
@@ -561,6 +564,7 @@ extension AppViewModel {
                     language,
                     subscription.name
                 )
+                scheduleActiveNodeHealthCheck()
             } else {
                 await reloadActiveConfiguration()
             }
@@ -570,6 +574,157 @@ extension AppViewModel {
                 language,
                 error.localizedDescription
             )
+        }
+    }
+
+    func switchToFastestAvailableServer(probeURL: String? = nil) async {
+        guard isConnected, !isCheckingActiveNode else { return }
+        let language = config.settings.effectiveLanguage
+        let generation = sessionGeneration
+
+        let targetSubscriptionID: UUID?
+        switch config.activeGlobalTarget {
+        case .specificServer(let subID, _, _),
+             .subscriptionAuto(let subID),
+             .subscriptionSelect(let subID):
+            targetSubscriptionID = subID
+        case .globalProxy, .direct, .block:
+            targetSubscriptionID = nil
+        }
+
+        let enabledWithNodes = config.subscriptions.filter {
+            $0.enabled && !$0.nodes.isEmpty
+        }
+        guard let primarySub = (targetSubscriptionID.flatMap { id in
+            enabledWithNodes.first(where: { $0.id == id })
+        }) ?? enabledWithNodes.first else {
+            return
+        }
+
+        isCheckingActiveNode = true
+        defer {
+            if sessionGeneration == generation {
+                isCheckingActiveNode = false
+            }
+        }
+
+        let orderedSubs: [Subscription] = [primarySub] + enabledWithNodes.filter {
+            $0.id != primarySub.id
+        }
+
+        var bestMatch: (subscriptionID: UUID, node: ServerNode, delay: Int)?
+        if let client = clashClient, let runtime = activeRuntime {
+            let defaultPingURL = config.settings.effectivePingTestURL
+            let trimmedProbe = probeURL?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let pingTestURL = (trimmedProbe?.isEmpty == false) ? trimmedProbe! : defaultPingURL
+            let isDefaultProbe = pingTestURL.lowercased() == defaultPingURL.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let probeTimeoutMs = isDefaultProbe ? 3000 : 4500
+
+            for sub in orderedSubs {
+                let candidates = sub.nodes.compactMap { node -> (node: ServerNode, tag: String)? in
+                    let tag = runtime.outboundTagsByNodeKey[node.nodeKey]
+                        ?? SingBoxTagHelper.nodeTag(subscriptionID: sub.id, node: node)
+                    guard runtime.emittedOutboundTags.contains(tag) else { return nil }
+                    return (node: node, tag: tag)
+                }
+                guard !candidates.isEmpty else { continue }
+
+                let probeResults = await withTaskGroup(
+                    of: (ServerNode, Int)?.self
+                ) { group -> [(node: ServerNode, delay: Int)] in
+                    let maxConcurrency = 12
+                    var nextIndex = 0
+                    let initialCount = min(maxConcurrency, candidates.count)
+                    while nextIndex < initialCount {
+                        let candidate = candidates[nextIndex]
+                        nextIndex += 1
+                        group.addTask {
+                            guard let delay = try? await client.testDelay(
+                                proxy: candidate.tag,
+                                url: pingTestURL,
+                                timeoutMs: probeTimeoutMs
+                            ), delay > 0 else {
+                                return nil
+                            }
+                            return (candidate.node, delay)
+                        }
+                    }
+
+                    var responding: [(node: ServerNode, delay: Int)] = []
+                    while let result = await group.next() {
+                        if let result {
+                            responding.append(result)
+                        }
+                        guard !Task.isCancelled, !self.isShuttingDown else {
+                            group.cancelAll()
+                            break
+                        }
+                        if nextIndex < candidates.count {
+                            let candidate = candidates[nextIndex]
+                            nextIndex += 1
+                            group.addTask {
+                                guard let delay = try? await client.testDelay(
+                                    proxy: candidate.tag,
+                                    url: pingTestURL,
+                                    timeoutMs: probeTimeoutMs
+                                ), delay > 0 else {
+                                    return nil
+                                }
+                                return (candidate.node, delay)
+                            }
+                        }
+                    }
+                    return responding
+                }
+
+                guard !Task.isCancelled, sessionGeneration == generation, isConnected else {
+                    return
+                }
+
+                if !probeResults.isEmpty {
+                    if isDefaultProbe {
+                        var delays = serverDelays
+                        var failed = failedPingKeys
+                        for item in probeResults {
+                            let key = Self.pingKey(subscriptionID: sub.id, nodeKey: item.node.nodeKey)
+                            delays[key] = item.delay
+                            failed.remove(key)
+                        }
+                        serverDelays = delays
+                        failedPingKeys = failed
+                    }
+
+                    if let fastest = probeResults.min(by: { $0.delay < $1.delay }) {
+                        bestMatch = (
+                            subscriptionID: sub.id,
+                            node: fastest.node,
+                            delay: fastest.delay
+                        )
+                        break
+                    }
+                }
+            }
+        }
+
+        guard !Task.isCancelled, sessionGeneration == generation, isConnected else {
+            return
+        }
+
+        if let bestMatch {
+            await selectSubscriptionServer(
+                subscriptionID: bestMatch.subscriptionID,
+                nodeKey: bestMatch.node.nodeKey
+            )
+            activeNodeUnreachable = false
+            statusMessage = L10n.format(
+                "status.switched_best_server",
+                language,
+                bestMatch.node.name,
+                String(bestMatch.delay)
+            )
+        } else {
+            await selectSubscriptionAuto(subscriptionID: primarySub.id)
+            activeNodeUnreachable = false
         }
     }
 

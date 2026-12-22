@@ -144,8 +144,9 @@ final class MainWindowController: NSObject, NSWindowDelegate, NSToolbarDelegate 
         toolbarImageCache.removeAll(keepingCapacity: false)
         viewModel.compiledConfigPreview = ""
         AppDiscovery.shared.clear()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
             _ = malloc_zone_pressure_relief(nil, 0)
+            self?.viewModel.refreshUIMemory()
         }
         _ = NSApp.setActivationPolicy(.accessory)
     }
