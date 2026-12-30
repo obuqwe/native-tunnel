@@ -15,6 +15,7 @@ final class AppViewModel: ObservableObject {
     }
 
     struct CompiledRuntime {
+        let routes: AgentRoutes
         let secret: String
         let outboundTagsByNodeKey: [String: String]
         let subscriptionAutoTags: [UUID: String]
@@ -35,6 +36,7 @@ final class AppViewModel: ObservableObject {
             guard didFinishInitialLoad, config != oldValue else {
                 return
             }
+            agentRevision = UUID()
             if outboundDisplayNamesCache != nil,
                oldValue.subscriptions != config.subscriptions
                 || oldValue.settings.effectiveLanguage != config.settings.effectiveLanguage {
@@ -51,7 +53,23 @@ final class AppViewModel: ObservableObject {
 
     @Published var connectionState: ConnectionState = .disconnected
     @Published var daemonReachable = false
-    @Published var daemonStatus: DaemonStatus?
+    @Published var daemonStatus: DaemonStatus? {
+        didSet { trackAgentRoute(from: oldValue, to: daemonStatus) }
+    }
+    @Published var allowAgents = false {
+        didSet {
+            if !allowAgents {
+                clearAgentGrant()
+                cancelAgentRoute()
+            }
+        }
+    }
+    @Published var agentGrant: String?
+    @Published var agentLog: [String] = []
+    @Published var agentProblem: String?
+    let agentService = AgentService()
+    var agentRevision = UUID()
+    var agentRuntimeVersion: UUID?
     @Published var localStatus = LocalSystemProxyRunner.Status()
     @Published var corePhysFootprintBytes: UInt64 = 0
     @Published var uiPhysFootprintBytes: UInt64 = 0
@@ -314,6 +332,7 @@ final class AppViewModel: ObservableObject {
     func start() {
         guard !hasStarted else { return }
         hasStarted = true
+        startAgentChannel()
         refreshUIMemory()
         localCoreBinaryPath = LocalSystemProxyRunner.findSingBoxBinary()?.path
 
@@ -1492,6 +1511,7 @@ final class AppViewModel: ObservableObject {
                             configureClashClient(port: port, secret: secret)
                         }
                     }
+                    if !status.isRunning && status.routeUnconfirmed == true { return }
                     if !status.isRunning {
                         let message = status.lastError
                             ?? L10n.t("error.singbox_stopped", language)
@@ -1888,6 +1908,7 @@ final class AppViewModel: ObservableObject {
         switch response {
         case .ok(let status):
             daemonReachable = true
+            agentRuntimeVersion = status.routeVersion
             daemonStatus = status
             corePhysFootprintBytes = status.corePhysFootprintBytes
             if let port = status.clashAPIPort,
@@ -2020,6 +2041,7 @@ final class AppViewModel: ObservableObject {
         secret: String
     ) -> CompiledRuntime {
         CompiledRuntime(
+            routes: AgentRoutes(compiled: compiled.jsonData),
             secret: secret,
             outboundTagsByNodeKey: compiled.outboundTagsByNodeKey,
             subscriptionAutoTags: compiled.subscriptionAutoTags,

@@ -365,8 +365,9 @@ public final class ClashAPIClient: @unchecked Sendable {
         return response.delay
     }
 
-    public func fetchConnections() async throws -> ClashConnectionsSnapshot {
-        let request = try makeRequest(method: "GET", pathSegments: ["connections"])
+    public func fetchConnections(timeout: TimeInterval? = nil) async throws -> ClashConnectionsSnapshot {
+        var request = try makeRequest(method: "GET", pathSegments: ["connections"])
+        if let timeout { request.timeoutInterval = timeout }
         let data = try await perform(request)
         do {
             return try JSONDecoder().decode(ClashConnectionsSnapshot.self, from: data)

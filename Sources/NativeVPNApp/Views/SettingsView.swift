@@ -36,6 +36,7 @@ struct SettingsView: View {
                     startupUpdatesSection
                     hwidSection
                     tunnelSection
+                    AgentSettingsView()
                     dnsSection
                     pingTestSection
                     performanceSection

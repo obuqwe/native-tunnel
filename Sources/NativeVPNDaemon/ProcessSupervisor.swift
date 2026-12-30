@@ -207,6 +207,7 @@ final class ProcessSupervisor: @unchecked Sendable {
 
     private let lifecycleLock = NSLock()
     private let stateLock = NSLock()
+    private var expiryTask: Task<Void, Never>? // lifecycleLock
     private let ruleSetLock = NSLock()
     private let controlQueue = DispatchQueue(
         label: "com.nativevpn.daemon.supervisor-control"
@@ -217,6 +218,9 @@ final class ProcessSupervisor: @unchecked Sendable {
     )
 
     // All mutable properties below are protected by stateLock.
+    private var routeVersion: UUID?
+    private var temporaryRoute: TemporaryRoute?
+    private var routeUnconfirmed = false
     private var currentChild: SpawnedChild?
     private var acceptedLogChildID: UInt64?
     private var nextChildID: UInt64 = 0
@@ -300,6 +304,7 @@ final class ProcessSupervisor: @unchecked Sendable {
         lifecycleLock.lock()
         defer { lifecycleLock.unlock() }
 
+        retireTemporaryLocked()
         appendDaemonLog("stop requested")
 
         stateLock.lock()
@@ -341,6 +346,7 @@ final class ProcessSupervisor: @unchecked Sendable {
         let secret = sessionActive ? clashAPISecret : nil
         let error = lastError
         let version = singBoxVersion
+        let routeState = (routeVersion, temporaryRoute, routeUnconfirmed)
         let sessionGeneration = generation
         let configuredMemoryLimitMB = memoryLimitMB
         stateLock.unlock()
@@ -374,7 +380,7 @@ final class ProcessSupervisor: @unchecked Sendable {
             ProcessInfo.processInfo.systemUptime - daemonStartUptime
         )
 
-        return DaemonStatus(
+        var result = DaemonStatus(
             isRunning: running,
             corePID: corePID,
             daemonPID: getpid(),
@@ -387,6 +393,10 @@ final class ProcessSupervisor: @unchecked Sendable {
             lastError: error,
             singBoxVersion: version
         )
+        result.routeVersion = routeState.0
+        result.temporaryRoute = routeState.1
+        result.routeUnconfirmed = routeState.2
+        return result
     }
 
     func recentLogs(limit: Int) -> [String] {
@@ -471,6 +481,110 @@ final class ProcessSupervisor: @unchecked Sendable {
         appendDaemonLog(message)
     }
 
+    // lifecycleLock serializes agent reloads, normal configuration changes and restarts.
+    // active.json is ALWAYS the permanent profile. Only the initial spawn uses a
+    // checked temporary file. Crash recovery and manual reload retire the lease.
+    func applyTemporary(_ lease: TemporaryRoute, expected: UUID) throws {
+        lifecycleLock.lock()
+        defer { lifecycleLock.unlock() }
+        let current = status()
+        guard current.isRunning, current.routeVersion == expected, current.temporaryRoute == nil,
+              current.routeUnconfirmed != true, (0...3600).contains(lease.expiresAt.timeIntervalSinceNow)
+        else { throw ProcessSupervisorError.sessionCancelled }
+        let base = try Data(contentsOf: URL(fileURLWithPath: activeConfigPath))
+        let data = try RoutePolicy.overlay(lease, on: base)
+        let path = try SecureFileIO.createTemporaryFile(in: runDir, prefix: "route.check", data: data, mode: 0o600)
+        defer { try? SecureFileIO.removeIfExists(path) }
+        guard CommandRunner.run(executable: singBoxPath, arguments: ["check", "-c", path], timeout: 10).succeeded,
+              lease.expiresAt > Date() else { throw ProcessSupervisorError.configValidationFailed("temporary route") }
+        stateLock.withLock {
+            temporaryRoute = lease
+            routeUnconfirmed = true
+        }
+        let deadline = RouteDeadline(expiresAt: lease.expiresAt)
+        expiryTask = Task.detached { [weak self] in
+            while !Task.isCancelled {
+                if deadline.expired() {
+                    do { try self?.removeTemporary(lease.id); return }
+                    catch { self?.appendDaemonLog("temporary route removal unconfirmed, retrying") }
+                }
+                try? await Task.sleep(for: .seconds(1))
+            }
+        }
+        do {
+            try reloadRouteLocked(configPath: path)
+            guard lease.expiresAt > Date() else { throw ProcessSupervisorError.sessionCancelled }
+            stateLock.withLock { routeUnconfirmed = false }
+        } catch {
+            try restorePermanentLocked()
+            throw error
+        }
+    }
+
+    func removeTemporary(_ id: UUID) throws {
+        lifecycleLock.lock()
+        defer { lifecycleLock.unlock() }
+        guard stateLock.withLock({ temporaryRoute?.id == id }) else { return }
+        try restorePermanentLocked()
+    }
+
+    private func restorePermanentLocked() throws {
+        stateLock.withLock { routeUnconfirmed = true }
+        do {
+            try reloadRouteLocked(configPath: activeConfigPath)
+            retireTemporaryLocked()
+        } catch {
+            recordLastError("Temporary route rollback unconfirmed")
+            throw error
+        }
+    }
+
+    private func retireTemporaryLocked() {
+        expiryTask?.cancel()
+        expiryTask = nil
+        stateLock.withLock {
+            temporaryRoute = nil
+            routeUnconfirmed = false
+        }
+    }
+
+    private func reloadRouteLocked(configPath: String) throws {
+        stateLock.lock()
+        guard desiredRunning, let port = clashAPIPort, let secret = clashAPISecret else {
+            stateLock.unlock()
+            throw ProcessSupervisorError.sessionCancelled
+        }
+        pendingRestart?.cancel()
+        pendingRestart = nil
+        generation &+= 1
+        let expected = generation
+        let child = currentChild
+        currentChild = nil
+        isRunning = false
+        stateLock.unlock()
+        if let child {
+            terminate(child)
+            guard child.exitInfo != nil else { throw ProcessSupervisorError.processStopTimedOut(pid: child.pid) }
+        }
+        try launchCurrentSessionLocked(expectedGeneration: expected, configPath: configPath)
+        let client = ClashAPIClient(port: port, secret: secret)
+        let completed = DispatchSemaphore(value: 0)
+        let task = Task.detached {
+            while !Task.isCancelled {
+                if (try? await client.fetchTrafficTotals()) != nil {
+                    completed.signal()
+                    return
+                }
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+        }
+        defer { task.cancel() }
+        guard completed.wait(timeout: .now() + 5) == .success,
+              stateLock.withLock({ generation == expected && isRunning }) else {
+            throw ProcessSupervisorError.clashAPITimeout
+        }
+    }
+
     // MARK: - Session Preparation
 
     private func beginSession(
@@ -493,6 +607,10 @@ final class ProcessSupervisor: @unchecked Sendable {
 
         do {
             try replaceSessionLocked(with: prepared)
+            retireTemporaryLocked()
+            stateLock.withLock {
+                routeVersion = prepared.tunMode && !prepared.enableSystemProxy && payload.killSwitchEnabled != true ? UUID() : nil
+            }
         } catch {
             recordLastError(error.localizedDescription)
             appendDaemonLog("\(operation) failed: \(error.localizedDescription)")
@@ -667,7 +785,7 @@ final class ProcessSupervisor: @unchecked Sendable {
     // MARK: - Child Process Lifecycle
 
     private func launchCurrentSessionLocked(
-        expectedGeneration: UInt64
+        expectedGeneration: UInt64, configPath: String? = nil
     ) throws {
         stateLock.lock()
         guard desiredRunning, generation == expectedGeneration else {
@@ -682,7 +800,7 @@ final class ProcessSupervisor: @unchecked Sendable {
         removeOversizedCacheIfNeeded()
         let child = try spawnChild(
             memoryLimitMB: memoryLimit,
-            gogc: gogcValue
+            gogc: gogcValue, configPath: configPath ?? activeConfigPath
         )
 
         stateLock.lock()
@@ -727,7 +845,7 @@ final class ProcessSupervisor: @unchecked Sendable {
 
     private func spawnChild(
         memoryLimitMB: Int,
-        gogc: Int
+        gogc: Int, configPath: String
     ) throws -> SpawnedChild {
         var pipeFDs: [Int32] = [-1, -1]
         guard Darwin.pipe(&pipeFDs) == 0 else {
@@ -789,7 +907,7 @@ final class ProcessSupervisor: @unchecked Sendable {
             singBoxPath,
             "run",
             "-c",
-            activeConfigPath,
+            configPath,
             "--disable-color",
         ]
 
@@ -1041,6 +1159,7 @@ final class ProcessSupervisor: @unchecked Sendable {
             try launchCurrentSessionLocked(
                 expectedGeneration: expectedGeneration
             )
+            retireTemporaryLocked()
             appendDaemonLog(
                 "sing-box automatically restarted (attempt \(attempt)/\(Self.maxAutomaticRestarts), clash_api_port=\(port ?? 0))"
             )

@@ -434,6 +434,23 @@ final class DaemonServer: @unchecked Sendable {
                 return errorResponse(for: error)
             }
 
+        case .applyTemporary(let version, let lease):
+            lifecycleOperationLock.lock()
+            defer { lifecycleOperationLock.unlock() }
+            guard !killSwitch.isActive else { return .error(code: "CONFLICT", message: "Kill Switch") }
+            do {
+                try supervisor.applyTemporary(lease, expected: version)
+                return .ok(currentStatus())
+            } catch { return errorResponse(for: error) }
+
+        case .removeTemporary(let id):
+            lifecycleOperationLock.lock()
+            defer { lifecycleOperationLock.unlock() }
+            do {
+                try supervisor.removeTemporary(id)
+                return .ok(currentStatus())
+            } catch { return errorResponse(for: error) }
+
         case .stop:
             return .ok(handleStop())
 

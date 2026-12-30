@@ -21,6 +21,8 @@ public enum DaemonRequest: Codable, Sendable {
     case status
     case start(StartPayload)
     case reload(StartPayload)
+    case applyTemporary(UUID, TemporaryRoute)
+    case removeTemporary(UUID)
     case stop
     case resetKillSwitch
     case recentLogs(limit: Int)
@@ -60,6 +62,9 @@ public struct StartPayload: Codable, Sendable {
 }
 
 public struct DaemonStatus: Codable, Sendable, Equatable {
+    public var routeVersion: UUID?
+    public var temporaryRoute: TemporaryRoute?
+    public var routeUnconfirmed: Bool?
     public var isRunning: Bool
     public var corePID: Int32?
     public var daemonPID: Int32
@@ -125,7 +130,7 @@ public enum IPCFraming {
     public static func readFrame(from fd: Int32) throws -> Data {
         let header = try readExact(fd: fd, count: 4)
         let length = header.withUnsafeBytes { ptr -> UInt32 in
-            UInt32(bigEndian: ptr.load(as: UInt32.self))
+            UInt32(bigEndian: ptr.loadUnaligned(as: UInt32.self))
         }
         let byteCount = Int(length)
         guard byteCount > 0, byteCount <= IPCConstants.maxPayloadBytes else {
@@ -186,5 +191,21 @@ public enum IPCFramingError: Error, LocalizedError, Sendable {
         case .unexpectedEOF: return "Unexpected EOF on IPC socket"
         case .posixError(let err): return "IPC socket POSIX error \(err): \(String(cString: strerror(err)))"
         }
+    }
+}
+
+/// Internal GUI/daemon contract. No caller-supplied JSON, command, or file to load.
+public struct TemporaryRoute: Codable, Equatable, Sendable {
+    public let id: UUID
+    public let owner: UUID
+    public let executable: String
+    public let domains: [String]
+    public let expiresAt: Date
+    public init(id: UUID, owner: UUID, executable: String, domains: [String], expiresAt: Date) {
+        self.id = id
+        self.owner = owner
+        self.executable = executable
+        self.domains = domains
+        self.expiresAt = expiresAt
     }
 }

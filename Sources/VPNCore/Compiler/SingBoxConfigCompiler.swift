@@ -48,6 +48,20 @@ public enum SingBoxConfigCompilerError: Error, LocalizedError, Equatable, Sendab
 
 /// Compiles the persisted NativeVPN configuration into a strict sing-box-lx 1.14 JSON document.
 public struct SingBoxConfigCompiler: Sendable {
+    static func temporaryDirectRule(_ app: AppRule) throws -> [String: Any] {
+        guard case .exactPath(let path) = app.matchType, app.target == .direct,
+              app.enabled, !app.domainSuffixes.isEmpty else { throw CocoaError(.coderInvalidValue) }
+        return compoundRule(matcher: ["process_path": [path]], suffixes: app.domainSuffixes,
+                            target: ["outbound": "direct"])
+    }
+
+    fileprivate static func compoundRule(matcher: [String: Any], suffixes: [String], target: [String: Any]) -> [String: Any] {
+        var result = matcher
+        result["domain_suffix"] = suffixes
+        result.merge(target) { _, value in value }
+        return result
+    }
+
     public init() {}
 
     public static func cachedRemoteRuleSetFileName(
@@ -1066,9 +1080,9 @@ private enum CompilerEngine {
                 guard applyAppMatcher(appRule.matchType, to: &rule) else {
                     continue
                 }
-                rule["domain_suffix"] = suffixes
-                applyTarget(appRule.target, to: &rule)
-                rules.append(rule)
+                var target: [String: Any] = [:]
+                applyTarget(appRule.target, to: &target)
+                rules.append(SingBoxConfigCompiler.compoundRule(matcher: rule, suffixes: suffixes, target: target))
                 appendExtraProcessRules(
                     for: appRule,
                     domainSuffixes: suffixes,
