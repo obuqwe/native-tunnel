@@ -40,12 +40,15 @@ if [[ ! -x "$BIN_DIR/nativevpnd" ]]; then
     exit 1
 fi
 
-mkdir -p "$DIST_DIR"
-if [[ "$APP_DIR" != "$ROOT_DIR/dist/Native.app" && "$APP_DIR" != "$ROOT_DIR/dist/Native Dev.app" ]]; then
+if [[ "${ISOLATED_BUILD:-0}" == "1" ]]; then
+    DIST_DIR="$(mktemp -d "$ROOT_DIR/.build/bundle.XXXXXX")"
+    APP_DIR="$DIST_DIR/${APP_NAME}.app"
+elif [[ "$APP_DIR" != "$ROOT_DIR/dist/Native.app" && "$APP_DIR" != "$ROOT_DIR/dist/Native Dev.app" ]]; then
     echo "Refusing to replace unexpected path: $APP_DIR" >&2
     exit 1
+else
+    rm -rf "$APP_DIR"
 fi
-rm -rf "$APP_DIR"
 mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
 
 TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/nativevpn-bundle.XXXXXX")"

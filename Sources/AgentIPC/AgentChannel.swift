@@ -36,20 +36,18 @@ public enum AgentChannel {
         let attributes = [kSecGuestAttributeAudit as String: Data(bytes: &token, count: Int(size))]
         let flags = SecCSFlags()
         var peer: SecCode?, expected: SecStaticCode?, running: SecStaticCode?
-        var peerURL: CFURL?, actualInfo: CFDictionary?, expectedInfo: CFDictionary?
+        var actualInfo: CFDictionary?, expectedInfo: CFDictionary?
         let expectedURL = directory.appendingPathComponent(sibling)
         guard SecCodeCopyGuestWithAttributes(nil, attributes as CFDictionary, flags, &peer) == errSecSuccess,
               let peer, SecCodeCheckValidity(peer, flags, nil) == errSecSuccess,
               SecCodeCopyStaticCode(peer, flags, &running) == errSecSuccess, let running,
-              SecCodeCopyPath(running, flags, &peerURL) == errSecSuccess, let peerURL,
               SecStaticCodeCreateWithPath(expectedURL as CFURL, flags, &expected) == errSecSuccess, let expected,
               SecCodeCopySigningInformation(running, flags, &actualInfo) == errSecSuccess,
               SecCodeCopySigningInformation(expected, flags, &expectedInfo) == errSecSuccess,
+              let executable = (actualInfo as? [String: Any])?[kSecCodeInfoMainExecutable as String] as? URL,
               let actual = (actualInfo as? [String: Any])?[kSecCodeInfoUnique as String] as? Data,
               let wanted = (expectedInfo as? [String: Any])?[kSecCodeInfoUnique as String] as? Data else { return false }
-        let location = peerURL as URL
-        return actual == wanted && (location.path == expectedURL.path ||
-            Bundle(url: location)?.executableURL?.resolvingSymlinksInPath().path == expectedURL.path)
+        return actual == wanted && executable.resolvingSymlinksInPath().path == expectedURL.path
     }
 
     private static func configure(_ fd: Int32, seconds: Int) {

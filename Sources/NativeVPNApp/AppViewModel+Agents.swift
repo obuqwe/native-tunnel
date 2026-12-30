@@ -23,7 +23,7 @@ extension AppViewModel: AgentHost {
         let status = daemonStatus
         let mode = activeTunnelMode ?? config.settings.tunnelMode
         let known = status?.routeVersion == agentRuntimeVersion && activeRuntime != nil
-        return AgentState(enabled: allowAgents && !isShuttingDown, mode: mode,
+        return AgentState(enabled: allowAgents && !isShuttingDown, mode: mode, routingMode: config.settings.routingMode,
                           running: isConnected && (mode == .systemProxy || status?.isRunning == true),
                           version: status?.routeVersion, revision: agentRevision,
                           lease: status?.temporaryRoute, routes: known ? activeRuntime?.routes : nil,

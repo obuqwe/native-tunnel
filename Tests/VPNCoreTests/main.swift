@@ -1,6 +1,10 @@
 import Foundation
 import VPNCore
 
+if CommandLine.arguments.count >= 3, CommandLine.arguments[1] == "--agent-fixture" {
+    try await serveAgentFixture(CommandLine.arguments[2])
+}
+
 let t = TestRunner.shared
 
 print("Running VPNCoreTestRunner...")
@@ -24,5 +28,7 @@ runExternalImportTests(t)
 
 print("\n[Traffic Usage Ledger Tests]")
 runTrafficUsageTests(t)
+
+runAgentTests(t)
 
 t.finish()

@@ -502,21 +502,22 @@ final class ProcessSupervisor: @unchecked Sendable {
             routeUnconfirmed = true
         }
         let deadline = RouteDeadline(expiresAt: lease.expiresAt)
-        expiryTask = Task.detached { [weak self] in
-            while !Task.isCancelled {
-                if deadline.expired() {
-                    do { try self?.removeTemporary(lease.id); return }
-                    catch { self?.appendDaemonLog("temporary route removal unconfirmed, retrying") }
-                }
-                try? await Task.sleep(for: .seconds(1))
-            }
+        expiryTask = deadline.schedule { [weak self] in
+            try self?.removeTemporary(lease.id)
         }
         do {
             try reloadRouteLocked(configPath: path)
-            guard lease.expiresAt > Date() else { throw ProcessSupervisorError.sessionCancelled }
+            guard !deadline.expired() else { throw ProcessSupervisorError.sessionCancelled }
             stateLock.withLock { routeUnconfirmed = false }
         } catch {
-            try restorePermanentLocked()
+            // Recover immediately even if the request handler disappears.
+            do { try restorePermanentLocked() } catch {
+                expiryTask?.cancel()
+                expiryTask = RouteDeadline(expiresAt: Date()).schedule { [weak self] in
+                    try self?.removeTemporary(lease.id)
+                }
+                throw error
+            }
             throw error
         }
     }

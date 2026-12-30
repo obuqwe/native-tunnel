@@ -57,6 +57,21 @@ public struct RouteDeadline: Sendable {
         wall = expiresAt
         continuous = start.advanced(by: .seconds(expiresAt.timeIntervalSince(now)))
     }
+    /// The owner retains this task, never the stdio peer. A failed removal is
+    /// retried until a confirmed replacement, a normal reload or a stop.
+    public func schedule(removal: @escaping @Sendable () throws -> Void) -> Task<Void, Never> {
+        Task.detached {
+            while !Task.isCancelled {
+                if expired() {
+                    do { try removal(); return }
+                    catch { try? await Task.sleep(for: .seconds(1)) }
+                } else {
+                    try? await Task.sleep(until: min(continuous, .now + .seconds(1)), clock: .continuous)
+                }
+            }
+        }
+    }
+
     public func expired(now: Date = Date(), instant: ContinuousClock.Instant = .now) -> Bool {
         now >= wall || instant >= continuous
     }

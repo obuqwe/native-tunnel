@@ -31,8 +31,14 @@ struct ExecutableIdentity: Equatable {
         } else { started = [] }
         guard let raw = input ?? processPath, RoutePolicy.validPath(raw) else { throw AgentError("invalid_executable") }
         original = raw
-        path = URL(fileURLWithPath: raw).resolvingSymlinksInPath().path
-        if let processPath, URL(fileURLWithPath: processPath).resolvingSymlinksInPath().path != path {
+        // Foundation may shorten /private/var to /var. Match the kernel's path.
+        func canonical(_ value: String) throws -> String {
+            guard let resolved = realpath(value, nil) else { throw AgentError("invalid_executable") }
+            defer { free(resolved) }
+            return String(cString: resolved)
+        }
+        path = try canonical(raw)
+        if let processPath, try canonical(processPath) != path {
             throw AgentError("stale_pid")
         }
         var file = stat()
@@ -158,7 +164,11 @@ struct RouteEvidence {
     var missingHost = false
 
     mutating func record(_ snapshot: [ClashConnection], at date: Date) {
-        for c in snapshot where !c.id.isEmpty && seen.insert(c.id).inserted && c.metadata.processPath == path {
+        // macOS sing-box can annotate the executable with the local account name.
+        // Match only the exact path or its exact current-user annotation.
+        let annotated = path + " (" + NSUserName() + ")"
+        for c in snapshot where !c.id.isEmpty && seen.insert(c.id).inserted {
+            guard c.metadata.processPath == path || c.metadata.processPath == annotated else { continue }
             guard let host = c.metadata.host?.lowercased(), RoutePolicy.validDomain(host) else { missingHost = true; continue }
             for d in domains where RoutePolicy.covers(d, host) {
                 guard let route = routes.observed(c.chains) else { ambiguous.insert(d); continue }

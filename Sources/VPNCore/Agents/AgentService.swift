@@ -4,6 +4,7 @@ import SharedIPC
 
 public struct AgentState {
     public let enabled: Bool
+    public let routingMode: RoutingMode
     public let mode: TunnelMode
     public let running: Bool
     public let version: UUID?
@@ -13,9 +14,10 @@ public struct AgentState {
     public let limited: Bool
     public let uncertain: Bool
 
-    public init(enabled: Bool, mode: TunnelMode, running: Bool, version: UUID?, revision: UUID,
+    public init(enabled: Bool, mode: TunnelMode, routingMode: RoutingMode, running: Bool, version: UUID?, revision: UUID,
                 lease: TemporaryRoute?, routes: AgentRoutes?, limited: Bool, uncertain: Bool) {
         self.enabled = enabled
+        self.routingMode = routingMode
         self.mode = mode
         self.running = running
         self.version = version
@@ -123,10 +125,10 @@ public final class AgentService {
         let ttl = args["ttlSeconds"] as? Int ?? 900
         let plan = Plan(owner: call.owner, identity: file, domains: domains, ttl: ttl, version: version, revision: state.revision)
         let matches = domains.map { routes.match(file.path, $0, planning: true) }
-        let direct = matches.allSatisfy { $0.route == "direct" }
+        let direct = matches.allSatisfy { $0.route == "direct" } || covers(state.lease, plan)
         var conflicts = matches.filter(\.conflict).map(\.rule)
         if !direct && matches.contains(where: { $0.route == "direct" }) { conflicts.append("partial_direct") }
-        if state.lease != nil { conflicts.append("active_lease") }
+        if !direct && state.lease != nil { conflicts.append("active_lease") }
         var result: [String: Any] = ["executable": file.path, "domainSuffixes": domains, "ttlSeconds": ttl,
             "configVersion": state.revision.uuidString, "target": "direct", "warning": warning,
             "conflicts": conflicts, "requiresApproval": !direct && grant?.permits(plan) != true,
@@ -146,12 +148,21 @@ public final class AgentService {
         return AgentReply(result)
     }
 
+    private func covers(_ lease: TemporaryRoute?, _ plan: Plan) -> Bool {
+        guard let lease, lease.executable == plan.identity.path, lease.expiresAt > Date() else { return false }
+        return plan.domains.allSatisfy { d in lease.domains.contains { RoutePolicy.covers($0, d) } }
+    }
+
     private func apply(_ key: UUID, _ owner: UUID, _ host: AgentHost) async throws -> AgentReply {
         guard let plan = plans[key], owner == plan.owner else { throw AgentError("stale_plan") }
         if let applied = plan.applied {
             guard let active = host.agentState.lease, active.id == applied, !host.agentState.uncertain,
                   host.agentState.running, active.expiresAt > Date() else { throw AgentError("stale_plan") }
             return appliedReply(active)
+        }
+        if !host.agentState.uncertain, host.agentState.running, covers(host.agentState.lease, plan) {
+            try plan.identity.check()
+            return AgentReply(["status": "already_direct"])
         }
         func recheck() throws {
             let state = host.agentState
@@ -208,6 +219,7 @@ public final class AgentService {
         let tun = state.mode == .tun && state.running && !state.uncertain
         var result: [String: Any] = ["executable": file.path, "mode": state.mode.rawValue, "tunAvailable": tun,
                                     "warning": warning, "status": "unknown"]
+        result["routingMode"] = state.routingMode.rawValue
         if inspect {
             let match = state.routes?.match(file.path, domain)
             let covered = state.lease.map { lease in
@@ -229,10 +241,11 @@ public final class AgentService {
             else {
                 evidence.seen = Set(baseline.map(\.id))
                 while ContinuousClock.now < deadline {
-                    try await Task.sleep(for: .milliseconds(200))
+                    try await Task.sleep(for: .milliseconds(180))
+                    if ContinuousClock.now >= deadline { break }
                     guard host.agentState.enabled else { throw AgentError("integration_disabled") }
                     let snapshot = try await host.agentConnections()
-                    evidence.record(snapshot, at: Date())
+                    if ContinuousClock.now < deadline { evidence.record(snapshot, at: Date()) }
                 }
             }
         } catch let error as AgentError { throw error }
