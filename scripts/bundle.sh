@@ -28,6 +28,7 @@ cd "$ROOT_DIR"
 
 swift build -c "$BUILD_CONFIG" --arch "$TARGET_ARCH" --product NativeVPNApp
 swift build -c "$BUILD_CONFIG" --arch "$TARGET_ARCH" --product nativevpnd
+swift build -c "$BUILD_CONFIG" --arch "$TARGET_ARCH" --product nativevpn-mcp
 BIN_DIR="$(swift build -c "$BUILD_CONFIG" --arch "$TARGET_ARCH" --show-bin-path)"
 
 if [[ ! -x "$BIN_DIR/NativeVPNApp" ]]; then
@@ -242,6 +243,7 @@ ${UPDATE_REPO_PLIST}
 PLIST
 
 install -m 0755 "$BIN_DIR/NativeVPNApp" "$APP_DIR/Contents/MacOS/NativeVPNApp"
+install -m 0755 "$BIN_DIR/nativevpn-mcp" "$APP_DIR/Contents/MacOS/nativevpn-mcp"
 install -m 0755 "$BIN_DIR/nativevpnd" "$APP_DIR/Contents/Resources/nativevpnd"
 
 SING_BOX_SOURCE=""
@@ -273,6 +275,7 @@ sign_code() {
     fi
 }
 
+sign_code "$APP_DIR/Contents/MacOS/nativevpn-mcp"
 sign_code "$APP_DIR/Contents/MacOS/NativeVPNApp"
 sign_code "$APP_DIR/Contents/Resources/nativevpnd"
 sign_code "$APP_DIR/Contents/Resources/sing-box"

@@ -9,6 +9,7 @@ let package = Package(
     products: [
         .library(name: "SharedIPC", targets: ["SharedIPC"]),
         .library(name: "VPNCore", targets: ["VPNCore"]),
+        .executable(name: "nativevpn-mcp", targets: ["NativeVPNMCP"]),
         .executable(name: "nativevpnd", targets: ["NativeVPNDaemon"]),
         .executable(name: "NativeVPNApp", targets: ["NativeVPNApp"]),
     ],
@@ -16,6 +17,8 @@ let package = Package(
         .package(url: "https://github.com/jpsim/Yams.git", from: "5.1.3"),
     ],
     targets: [
+        .target(name: "AgentIPC"),
+        .executableTarget(name: "NativeVPNMCP", dependencies: ["AgentIPC"]),
         .target(
             name: "SharedIPC",
             dependencies: [],
@@ -25,6 +28,7 @@ let package = Package(
             name: "VPNCore",
             dependencies: [
                 "SharedIPC",
+                "AgentIPC",
                 .product(name: "Yams", package: "Yams"),
             ],
             path: "Sources/VPNCore"
@@ -40,6 +44,7 @@ let package = Package(
         .executableTarget(
             name: "NativeVPNApp",
             dependencies: [
+                "AgentIPC",
                 "SharedIPC",
                 "VPNCore",
             ],
@@ -48,6 +53,7 @@ let package = Package(
         .executableTarget(
             name: "VPNCoreTestRunner",
             dependencies: [
+                "AgentIPC",
                 "SharedIPC",
                 "VPNCore",
             ],
