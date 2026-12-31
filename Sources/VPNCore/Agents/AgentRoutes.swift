@@ -21,14 +21,17 @@ struct ExecutableIdentity: Equatable {
                 var info = proc_bsdinfo()
                 let size = Int32(MemoryLayout.size(ofValue: info))
                 guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size,
-                      info.pbi_uid == getuid() else { throw AgentError("stale_pid") }
+                    info.pbi_uid == getuid()
+                else { throw AgentError("stale_pid") }
                 return [info.pbi_start_tvsec, info.pbi_start_tvusec]
             }
             started = try birth()
             var bytes = [CChar](repeating: 0, count: 4096)
             guard proc_pidpath(pid, &bytes, 4096) > 0, try birth() == started else { throw AgentError("stale_pid") }
             processPath = bytes.withUnsafeBufferPointer { String(cString: $0.baseAddress!) }
-        } else { started = [] }
+        } else {
+            started = []
+        }
         guard let raw = input ?? processPath, RoutePolicy.validPath(raw) else { throw AgentError("invalid_executable") }
         original = raw
         // Foundation may shorten /private/var to /var. Match the kernel's path.
@@ -43,7 +46,8 @@ struct ExecutableIdentity: Equatable {
         }
         var file = stat()
         guard RoutePolicy.validPath(path), lstat(path, &file) == 0, file.st_mode & S_IFMT == S_IFREG,
-              access(path, X_OK) == 0 else { throw AgentError("invalid_executable") }
+            access(path, X_OK) == 0
+        else { throw AgentError("invalid_executable") }
         device = file.st_dev
         inode = file.st_ino
         changed = file.st_ctimespec.tv_sec
@@ -71,7 +75,8 @@ public struct AgentRoutes {
         rules = route?["rules"] as? [[String: Any]] ?? []
         final = route?["final"] as? String ?? ""
         var preferred = [String: String]()
-        var tags = [String: String](), groups = [String: [String]]()
+        var tags = [String: String]()
+        var groups = [String: [String]]()
         for key in ["outbounds", "endpoints"] {
             for item in root?[key] as? [[String: Any]] ?? [] {
                 guard let tag = item["tag"] as? String, let type = item["type"] as? String else { continue }
@@ -90,7 +95,8 @@ public struct AgentRoutes {
         case "direct": return "direct"
         case "block": return "blocked"
         case "vless", "vmess", "trojan", "shadowsocks", "wireguard", "socks", "http", "ssh",
-             "tuic", "hysteria", "hysteria2", "anytls", "shadowtls", "masque": return "vpn"
+            "tuic", "hysteria", "hysteria2", "anytls", "shadowtls", "masque":
+            return "vpn"
         default: return nil
         }
     }
@@ -120,28 +126,46 @@ public struct AgentRoutes {
         let unknown = Match(rule: "conditional", route: "unknown", conflict: true)
         guard !rules.isEmpty else { return unknown }
         for (index, rule) in rules.enumerated() {
-            if ["sniff", "hijack-dns"].contains(rule["action"] as? String ?? "") || rule["ip_is_private"] != nil { continue }
+            if ["sniff", "hijack-dns"].contains(rule["action"] as? String ?? "") || rule["ip_is_private"] != nil {
+                continue
+            }
             func list(_ key: String) -> [String] { rule[key] as? [String] ?? [] }
             if rule["inbound"] != nil && !list("inbound").contains("tun-in") { continue }
             if rule["process_path"] != nil && !list("process_path").contains(path) { continue }
-            if rule["process_name"] != nil && !list("process_name").contains((path as NSString).lastPathComponent) { continue }
-            if rule["process_path_regex"] != nil && !list("process_path_regex").contains(where: {
-                path.range(of: $0, options: .regularExpression) != nil
-            }) { continue }
+            if rule["process_name"] != nil && !list("process_name").contains((path as NSString).lastPathComponent) {
+                continue
+            }
+            if rule["process_path_regex"] != nil
+                && !list("process_path_regex").contains(where: {
+                    path.range(of: $0, options: .regularExpression) != nil
+                })
+            {
+                continue
+            }
             if rule["rule_set"] != nil || rule["ip_cidr"] != nil || rule["port"] != nil || rule["port_range"] != nil {
                 return unknown
             }
             if rule["domain_regex"] != nil || rule["domain_keyword"] != nil {
                 guard !planning, let domain else { return unknown }
-                if !list("domain_regex").contains(where: { domain.range(of: $0, options: .regularExpression) != nil }) &&
-                    !list("domain_keyword").contains(where: { domain.contains($0) }) { continue }
+                if !list("domain_regex").contains(where: { domain.range(of: $0, options: .regularExpression) != nil })
+                    && !list("domain_keyword").contains(where: { domain.contains($0) })
+                {
+                    continue
+                }
             }
             if rule["domain"] != nil || rule["domain_suffix"] != nil {
                 guard let domain else { return unknown }
-                if planning && list("domain").contains(where: { RoutePolicy.covers(domain, $0.lowercased()) }) { return unknown }
-                if !list("domain_suffix").contains(where: { RoutePolicy.covers($0, domain) }) &&
-                    !list("domain").contains(where: { $0.lowercased() == domain }) {
-                    if planning && list("domain_suffix").contains(where: { RoutePolicy.covers(domain, $0.lowercased()) }) { return unknown }
+                if planning && list("domain").contains(where: { RoutePolicy.covers(domain, $0.lowercased()) }) {
+                    return unknown
+                }
+                if !list("domain_suffix").contains(where: { RoutePolicy.covers($0, domain) })
+                    && !list("domain").contains(where: { $0.lowercased() == domain })
+                {
+                    if planning
+                        && list("domain_suffix").contains(where: { RoutePolicy.covers(domain, $0.lowercased()) })
+                    {
+                        return unknown
+                    }
                     continue
                 }
             }
@@ -169,9 +193,15 @@ struct RouteEvidence {
         let annotated = path + " (" + NSUserName() + ")"
         for c in snapshot where !c.id.isEmpty && seen.insert(c.id).inserted {
             guard c.metadata.processPath == path || c.metadata.processPath == annotated else { continue }
-            guard let host = c.metadata.host?.lowercased(), RoutePolicy.validDomain(host) else { missingHost = true; continue }
+            guard let host = c.metadata.host?.lowercased(), RoutePolicy.validDomain(host) else {
+                missingHost = true
+                continue
+            }
             for d in domains where RoutePolicy.covers(d, host) {
-                guard let route = routes.observed(c.chains) else { ambiguous.insert(d); continue }
+                guard let route = routes.observed(c.chains) else {
+                    ambiguous.insert(d)
+                    continue
+                }
                 found[d, default: []].insert(route)
                 times[d] = date
             }
@@ -189,8 +219,9 @@ struct RouteEvidence {
                 result["reason"] = "process_host_chain"
             } else {
                 result["status"] = "unknown"
-                result["reason"] = ambiguous.contains(domain) ? "ambiguous_chain" :
-                    (missingHost ? "missing_host" : "no_matching_connection")
+                result["reason"] =
+                    ambiguous.contains(domain)
+                    ? "ambiguous_chain" : (missingHost ? "missing_host" : "no_matching_connection")
             }
             return result
         }

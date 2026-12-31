@@ -7,12 +7,15 @@ import VPNCore
 private func profile(rules: [AppRule] = []) throws -> Data {
     let node = ServerNode(name: "private-node", proto: .socks, server: "127.0.0.1", port: 1081)
     let sub = Subscription(name: "private-subscription", nodes: [node])
-    var config = NativeVPNConfig(subscriptions: [sub], activeGlobalTarget: .subscriptionSelect(subscriptionID: sub.id),
-                                 appRules: rules, ruleSets: [])
+    var config = NativeVPNConfig(
+        subscriptions: [sub], activeGlobalTarget: .subscriptionSelect(subscriptionID: sub.id),
+        appRules: rules, ruleSets: [])
     config.settings.routingMode = .global
     config.settings.tunnelMode = .tun
-    return try SingBoxConfigCompiler.compile(config: config, clashAPISecret: "private-test-value",
-                                             cacheFilePath: "/tmp/unused", ruleSetsDirectory: "/tmp").jsonData
+    return try SingBoxConfigCompiler.compile(
+        config: config, clashAPISecret: "private-test-value",
+        cacheFilePath: "/tmp/unused", ruleSetsDirectory: "/tmp"
+    ).jsonData
 }
 
 func runAgentTests(_ t: TestRunner) {
@@ -29,7 +32,8 @@ func runAgentTests(_ t: TestRunner) {
     t.test("Agent · overlay only changes route.rules and preserves DNS and permanent profile") {
         let path = "/bin/sh"
         let base = try profile()
-        let lease = TemporaryRoute(id: UUID(), owner: UUID(), executable: path, domains: ["example.test"], expiresAt: .now)
+        let lease = TemporaryRoute(
+            id: UUID(), owner: UUID(), executable: path, domains: ["example.test"], expiresAt: .now)
         let data = try RoutePolicy.overlay(lease, on: base)
         let original = try JSONSerialization.jsonObject(with: base) as! [String: Any]
         var active = try JSONSerialization.jsonObject(with: data) as! [String: Any]
@@ -58,7 +62,8 @@ func runAgentTests(_ t: TestRunner) {
     }
 
     t.test("Agent · expiry independent of GUI/agent, sleep and wall-clock rollback") {
-        let now = Date(), start = ContinuousClock.now
+        let now = Date()
+        let start = ContinuousClock.now
         let ttl = RouteDeadline(expiresAt: now.addingTimeInterval(900), now: now, start: start)
         try t.expect(!ttl.expired(now: now, instant: start))
         try t.expect(ttl.expired(now: now.addingTimeInterval(950), instant: start))
@@ -76,6 +81,7 @@ private final class Fixture: AgentHost {
     let version = UUID()
     var revision = UUID()
     var lease: TemporaryRoute?
+    var uncertain = false
     var approvals = 0
     var sample = 0
     var loopbackPort: Int?
@@ -83,18 +89,25 @@ private final class Fixture: AgentHost {
     init(_ scenario: String) throws {
         self.scenario = scenario
         if scenario == "loopback" { loopbackPort = Int(CommandLine.arguments[4]) }
-        let rule = AppRule(enabled: scenario != "disabled_rule", displayName: "user", matchType: .exactPath("/bin/sh"),
-                           target: scenario == "existing" ? .direct : .block, domainSuffixes: ["example.test"])
+        let rule = AppRule(
+            enabled: scenario != "disabled_rule", displayName: "user", matchType: .exactPath("/bin/sh"),
+            target: scenario == "existing" ? .direct : .block, domainSuffixes: ["example.test"])
         base = try profile(rules: ["existing", "conflict", "disabled_rule"].contains(scenario) ? [rule] : [])
         if scenario == "chains" {
-            routes = AgentRoutes(compiled: Data(#"{"route":{"rules":[{"action":"sniff"}],"final":"node"},"outbounds":[{"type":"direct","tag":"direct"},{"type":"socks","tag":"node"},{"type":"block","tag":"block"}]}"#.utf8))
-        } else { routes = AgentRoutes(compiled: base) }
+            routes = AgentRoutes(
+                compiled: Data(
+                    #"{"route":{"rules":[{"action":"sniff"}],"final":"node"},"outbounds":[{"type":"direct","tag":"direct"},{"type":"socks","tag":"node"},{"type":"block","tag":"block"}]}"#
+                        .utf8))
+        } else {
+            routes = AgentRoutes(compiled: base)
+        }
     }
 
     var agentState: AgentState {
-        AgentState(enabled: scenario != "disabled", mode: scenario == "proxy" ? .systemProxy : .tun, routingMode: .global,
-                   running: true, version: version, revision: revision, lease: lease,
-                   routes: routes, limited: false, uncertain: false)
+        AgentState(
+            enabled: scenario != "disabled", mode: scenario == "proxy" ? .systemProxy : .tun, routingMode: .global,
+            running: true, version: version, revision: revision, lease: lease,
+            routes: routes, limited: false, uncertain: uncertain)
     }
 
     func approve(path: String, pid: Int32?, domains: [String], seconds: Int) -> AgentApproval {
@@ -115,32 +128,56 @@ private final class Fixture: AgentHost {
             }
             if scenario == "failed" { throw AgentError("reload_failed") }
             lease = rule
+            switch scenario {
+            case "lost_reply": throw AgentError("state_unconfirmed")
+            case "edit_during_reload": uncertain = true
+            case "different_lease":
+                lease = TemporaryRoute(
+                    id: UUID(), owner: UUID(), executable: rule.executable,
+                    domains: rule.domains, expiresAt: rule.expiresAt)
+                throw AgentError("state_unconfirmed")
+            case "clear_grant": service.resetPermissions()
+            default: break
+            }
         case .removeTemporary(let id):
             if scenario == "rollback_failed" { throw AgentError("state_unconfirmed") }
-            if lease?.id == id { lease = nil }
+            if scenario == "different_lease" { throw AgentError("unexpected_removal") }
+            if lease?.id == id {
+                lease = nil
+                uncertain = false
+            }
         default: throw AgentError("unexpected_request")
         }
         revision = UUID()
     }
 
     func agentConnections() async throws -> [ClashConnection] {
+        if scenario == "no_snapshot" { throw URLError(.timedOut) }
         if let port = loopbackPort {
             let client = ClashAPIClient(port: port, secret: "")
             return try await client.fetchConnections(timeout: 1).connections
         }
         sample += 1
         let metadata = ClashConnectionMetadata(host: "www.example.test", processPath: "/bin/sh")
-        var rows = [ClashConnection(id: "old", metadata: metadata, chains: ["direct"]),
-                    ClashConnection(id: "secret-id-\(sample)", metadata: .init(host: "foreign.test", processPath: "/private/other"),
-                                    chains: ["direct"], rulePayload: "sensitive")]
+        var rows = [
+            ClashConnection(id: "old", metadata: metadata, chains: ["direct"]),
+            ClashConnection(
+                id: "secret-id-\(sample)", metadata: .init(host: "foreign.test", processPath: "/private/other"),
+                chains: ["direct"], rulePayload: "sensitive"),
+        ]
         if sample > 1, scenario == "chains" {
-            for (host, tag) in [("vpn.test", "node"), ("mixed.test", "node"), ("mixed.test", "direct"),
-                                ("block.test", "block"), ("notexample.test", "direct")] {
-                rows.append(ClashConnection(id: host + tag, metadata: .init(host: host, processPath: "/bin/sh"), chains: [tag]))
+            for (host, tag) in [
+                ("vpn.test", "node"), ("mixed.test", "node"), ("mixed.test", "direct"),
+                ("block.test", "block"), ("notexample.test", "direct"),
+            ] {
+                rows.append(
+                    ClashConnection(id: host + tag, metadata: .init(host: host, processPath: "/bin/sh"), chains: [tag]))
             }
         }
         if sample > 1, scenario == "reset" || scenario == "ambiguous" {
-            rows.append(ClashConnection(id: "new", metadata: metadata, chains: scenario == "reset" ? ["direct"] : ["direct", "other"]))
+            rows.append(
+                ClashConnection(
+                    id: "new", metadata: metadata, chains: scenario == "reset" ? ["direct"] : ["direct", "other"]))
         }
         return rows
     }

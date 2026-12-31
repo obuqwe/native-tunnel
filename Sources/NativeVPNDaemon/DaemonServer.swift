@@ -24,7 +24,7 @@ enum DaemonServerError: Error, LocalizedError, Sendable {
 }
 
 final class DaemonServer: @unchecked Sendable {
-    private static let daemonVersion = "1.0.0"
+    private static let daemonVersion = "1.1.0"
     private static let clientTimeoutSeconds: Int = 10
 
     private let socketPath: String

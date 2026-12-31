@@ -21,32 +21,40 @@ public enum AgentChannel {
     private static func address(_ body: (UnsafePointer<sockaddr>, socklen_t) -> Int32) -> Int32 {
         var addr = sockaddr_un()
         addr.sun_family = sa_family_t(AF_UNIX)
-        withUnsafeMutableBytes(of: &addr.sun_path) { $0.copyBytes(from: path.utf8CString.map { UInt8(bitPattern: $0) }) }
+        withUnsafeMutableBytes(of: &addr.sun_path) {
+            $0.copyBytes(from: path.utf8CString.map { UInt8(bitPattern: $0) })
+        }
         return withUnsafePointer(to: &addr) {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { body($0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
         }
     }
 
     private static func trusted(_ fd: Int32, sibling: String) -> Bool {
-        var uid: uid_t = 0, gid: gid_t = 0
+        var uid: uid_t = 0
+        var gid: gid_t = 0
         var token = audit_token_t()
         var size = socklen_t(MemoryLayout.size(ofValue: token))
         guard getuid() != 0, getpeereid(fd, &uid, &gid) == 0, uid == getuid(),
-              getsockopt(fd, SOL_LOCAL, LOCAL_PEERTOKEN, &token, &size) == 0 else { return false }
+            getsockopt(fd, SOL_LOCAL, LOCAL_PEERTOKEN, &token, &size) == 0
+        else { return false }
         let attributes = [kSecGuestAttributeAudit as String: Data(bytes: &token, count: Int(size))]
         let flags = SecCSFlags()
-        var peer: SecCode?, expected: SecStaticCode?, running: SecStaticCode?
-        var actualInfo: CFDictionary?, expectedInfo: CFDictionary?
+        var peer: SecCode?
+        var expected: SecStaticCode?
+        var running: SecStaticCode?
+        var actualInfo: CFDictionary?
+        var expectedInfo: CFDictionary?
         let expectedURL = directory.appendingPathComponent(sibling)
         guard SecCodeCopyGuestWithAttributes(nil, attributes as CFDictionary, flags, &peer) == errSecSuccess,
-              let peer, SecCodeCheckValidity(peer, flags, nil) == errSecSuccess,
-              SecCodeCopyStaticCode(peer, flags, &running) == errSecSuccess, let running,
-              SecStaticCodeCreateWithPath(expectedURL as CFURL, flags, &expected) == errSecSuccess, let expected,
-              SecCodeCopySigningInformation(running, flags, &actualInfo) == errSecSuccess,
-              SecCodeCopySigningInformation(expected, flags, &expectedInfo) == errSecSuccess,
-              let executable = (actualInfo as? [String: Any])?[kSecCodeInfoMainExecutable as String] as? URL,
-              let actual = (actualInfo as? [String: Any])?[kSecCodeInfoUnique as String] as? Data,
-              let wanted = (expectedInfo as? [String: Any])?[kSecCodeInfoUnique as String] as? Data else { return false }
+            let peer, SecCodeCheckValidity(peer, flags, nil) == errSecSuccess,
+            SecCodeCopyStaticCode(peer, flags, &running) == errSecSuccess, let running,
+            SecStaticCodeCreateWithPath(expectedURL as CFURL, flags, &expected) == errSecSuccess, let expected,
+            SecCodeCopySigningInformation(running, flags, &actualInfo) == errSecSuccess,
+            SecCodeCopySigningInformation(expected, flags, &expectedInfo) == errSecSuccess,
+            let executable = (actualInfo as? [String: Any])?[kSecCodeInfoMainExecutable as String] as? URL,
+            let actual = (actualInfo as? [String: Any])?[kSecCodeInfoUnique as String] as? Data,
+            let wanted = (expectedInfo as? [String: Any])?[kSecCodeInfoUnique as String] as? Data
+        else { return false }
         return actual == wanted && executable.resolvingSymlinksInPath().path == expectedURL.path
     }
 
@@ -121,19 +129,29 @@ public enum AgentChannel {
             let slots = DispatchSemaphore(value: 8)
             while true {
                 let client = accept(fd, nil, nil)
-                if client < 0 { if errno == EINTR { continue }; break }
+                if client < 0 {
+                    if errno == EINTR { continue }
+                    break
+                }
                 _ = fcntl(client, F_SETFD, FD_CLOEXEC)
-                guard slots.wait(timeout: .now()) == .success else { close(client); continue }
+                guard slots.wait(timeout: .now()) == .success else {
+                    close(client)
+                    continue
+                }
                 DispatchQueue.global(qos: .utility).async {
                     configure(client, seconds: 3)
                     guard trusted(client, sibling: "nativevpn-mcp"),
-                          let call = try? read(AgentCall.self, from: client) else {
+                        let call = try? read(AgentCall.self, from: client)
+                    else {
                         close(client)
                         slots.signal()
                         return
                     }
                     Task.detached {
-                        defer { close(client); slots.signal() }
+                        defer {
+                            close(client)
+                            slots.signal()
+                        }
                         let reply = await handler(call)
                         try? write(reply, to: client)
                     }

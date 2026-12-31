@@ -503,39 +503,40 @@ final class ProcessSupervisor: @unchecked Sendable {
         }
         let deadline = RouteDeadline(expiresAt: lease.expiresAt)
         expiryTask = deadline.schedule { [weak self] in
-            try self?.removeTemporary(lease.id)
+            try self?.removeTemporary(lease.id, fromTimer: true)
         }
         do {
             try reloadRouteLocked(configPath: path)
             guard !deadline.expired() else { throw ProcessSupervisorError.sessionCancelled }
             stateLock.withLock { routeUnconfirmed = false }
         } catch {
-            // Recover immediately even if the request handler disappears.
-            do { try restorePermanentLocked() } catch {
-                expiryTask?.cancel()
-                expiryTask = RouteDeadline(expiresAt: Date()).schedule { [weak self] in
-                    try self?.removeTemporary(lease.id)
-                }
-                throw error
-            }
+            try restorePermanentLocked()
             throw error
         }
     }
 
-    func removeTemporary(_ id: UUID) throws {
+    func removeTemporary(_ id: UUID, fromTimer: Bool = false) throws {
         lifecycleLock.lock()
         defer { lifecycleLock.unlock() }
         guard stateLock.withLock({ temporaryRoute?.id == id }) else { return }
-        try restorePermanentLocked()
+        try restorePermanentLocked(fromTimer: fromTimer)
     }
 
-    private func restorePermanentLocked() throws {
+    private func restorePermanentLocked(fromTimer: Bool = false) throws {
         stateLock.withLock { routeUnconfirmed = true }
         do {
             try reloadRouteLocked(configPath: activeConfigPath)
             retireTemporaryLocked()
         } catch {
             recordLastError("Temporary route rollback unconfirmed")
+            // An early removal must not wait for the original TTL after a failed
+            // spawn. Timer callbacks already retry on failure, so keep one timer.
+            if !fromTimer, let id = stateLock.withLock({ temporaryRoute?.id }) {
+                expiryTask?.cancel()
+                expiryTask = RouteDeadline(expiresAt: Date()).schedule { [weak self] in
+                    try self?.removeTemporary(id, fromTimer: true)
+                }
+            }
             throw error
         }
     }
@@ -563,9 +564,13 @@ final class ProcessSupervisor: @unchecked Sendable {
         currentChild = nil
         isRunning = false
         stateLock.unlock()
-        if let child {
+        if let child, child.exitInfo == nil {
             terminate(child)
-            guard child.exitInfo != nil else { throw ProcessSupervisorError.processStopTimedOut(pid: child.pid) }
+            guard child.exitInfo != nil else {
+                // A retry must reap this process before it can launch a replacement.
+                stateLock.withLock { if child.exitInfo == nil { currentChild = child } }
+                throw ProcessSupervisorError.processStopTimedOut(pid: child.pid)
+            }
         }
         try launchCurrentSessionLocked(expectedGeneration: expected, configPath: configPath)
         let client = ClashAPIClient(port: port, secret: secret)
@@ -1086,6 +1091,7 @@ final class ProcessSupervisor: @unchecked Sendable {
         }
         currentChild = nil
         isRunning = false
+        if temporaryRoute != nil { routeUnconfirmed = true }
         lastError = "sing-box exited unexpectedly: \(info.summary)"
 
         if desiredRunning {
@@ -1156,11 +1162,18 @@ final class ProcessSupervisor: @unchecked Sendable {
         let port = clashAPIPort
         stateLock.unlock()
 
+        // An automatic restart during a lease is also a rollback. Wait for
+        // engine readiness and use the same retry path as manual removal.
+        if stateLock.withLock({ temporaryRoute != nil }) {
+            do { try restorePermanentLocked() }
+            catch { appendDaemonLog("temporary route recovery pending") }
+            return
+        }
+
         do {
             try launchCurrentSessionLocked(
                 expectedGeneration: expectedGeneration
             )
-            retireTemporaryLocked()
             appendDaemonLog(
                 "sing-box automatically restarted (attempt \(attempt)/\(Self.maxAutomaticRestarts), clash_api_port=\(port ?? 0))"
             )
@@ -1252,6 +1265,7 @@ final class ProcessSupervisor: @unchecked Sendable {
         isRunning = false
         stateLock.unlock()
 
+        retireTemporaryLocked()
         networkRecovery.cleanupAfterStop()
         appendDaemonLog(
             "automatic restart exhausted; network state restored"

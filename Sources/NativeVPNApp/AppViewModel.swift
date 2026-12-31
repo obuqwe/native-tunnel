@@ -576,7 +576,7 @@ final class AppViewModel: ObservableObject {
                    case .ok(let status) = statusResp {
                     daemonStatus = status
                     corePhysFootprintBytes = status.corePhysFootprintBytes
-                    if status.isRunning && !isConnected && !isBusy {
+                    if status.isRunning && status.routeUnconfirmed != true && !isConnected && !isBusy {
                         activeTunnelMode = .tun
                         if let port = status.clashAPIPort,
                            let secret = status.clashAPISecret,
@@ -721,7 +721,7 @@ final class AppViewModel: ObservableObject {
         activeNodeUnreachable = false
         isCheckingActiveNode = false
         saveConfigNow()
-        if isConnected || isBusy {
+        if monitoringSession || isBusy {
             await disconnect()
         }
         saveTrafficLedgerNow()
@@ -1447,6 +1447,14 @@ final class AppViewModel: ObservableObject {
 
     // MARK: - Polling
 
+    var monitoringSession: Bool {
+        if isConnected { return true }
+        if case .failed = connectionState {
+            return activeTunnelMode == .tun && daemonStatus?.routeUnconfirmed == true
+        }
+        return false
+    }
+
     func startStatusPolling() {
         statusPollTask?.cancel()
         statusPollGeneration &+= 1
@@ -1455,16 +1463,16 @@ final class AppViewModel: ObservableObject {
             while !Task.isCancelled {
                 guard let self,
                       self.statusPollGeneration == generation,
-                      self.isConnected else {
+                      self.monitoringSession else {
                     return
                 }
                 await self.refreshRuntimeStatus()
                 guard !Task.isCancelled,
                       self.statusPollGeneration == generation,
-                      self.isConnected else {
+                      self.monitoringSession else {
                     return
                 }
-                let intervalSeconds = self.isMainWindowVisible ? 2 : 10
+                let intervalSeconds = self.daemonStatus?.routeUnconfirmed == true ? 1 : (self.isMainWindowVisible ? 2 : 10)
                 do {
                     try await Task.sleep(for: .seconds(intervalSeconds))
                 } catch {
@@ -1485,7 +1493,7 @@ final class AppViewModel: ObservableObject {
         if isMainWindowVisible {
             refreshUIMemory()
         }
-        guard isConnected, !isReloading, let mode = activeTunnelMode else { return }
+        guard monitoringSession, !isReloading, let mode = activeTunnelMode else { return }
         let language = config.settings.effectiveLanguage
 
         switch mode {
@@ -1511,7 +1519,7 @@ final class AppViewModel: ObservableObject {
                             configureClashClient(port: port, secret: secret)
                         }
                     }
-                    if !status.isRunning && status.routeUnconfirmed == true { return }
+                    if status.routeUnconfirmed == true { return }
                     if !status.isRunning {
                         let message = status.lastError
                             ?? L10n.t("error.singbox_stopped", language)
@@ -1588,7 +1596,7 @@ final class AppViewModel: ObservableObject {
     ) -> Bool {
         !Task.isCancelled
             && statusPollGeneration == generation
-            && isConnected
+            && monitoringSession
             && activeTunnelMode == mode
             && !isReloading
     }

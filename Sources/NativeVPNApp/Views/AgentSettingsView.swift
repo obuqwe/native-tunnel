@@ -8,12 +8,17 @@ struct AgentSettingsView: View {
         GroupBox("Native VPN MCP") {
             VStack(alignment: .leading, spacing: 8) {
                 Toggle(ru ? "Разрешить агентам" : "Allow agents", isOn: $model.allowAgents)
-                Text(ru ? "На время работы Native. Изменения требуют подтверждения. Одно временное правило для TUN."
-                        : "For this session. Changes require approval. One temporary TUN rule at a time.")
-                    .foregroundStyle(.secondary)
+                Text(
+                    ru
+                        ? "На время работы Native. Изменения требуют подтверждения. Одно временное правило для TUN."
+                        : "For this session. Changes require approval. One temporary TUN rule at a time."
+                )
+                .foregroundStyle(.secondary)
                 if let grant = model.agentGrant {
                     Text(grant).textSelection(.enabled)
-                    Button(ru ? "Отозвать разрешение на повторы" : "Revoke repeat permission") { model.clearAgentGrant() }
+                    Button(ru ? "Отозвать разрешение на повторы" : "Revoke repeat permission") {
+                        model.clearAgentGrant()
+                    }
                 }
                 if let route = model.daemonStatus?.temporaryRoute {
                     Divider()

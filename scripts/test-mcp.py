@@ -72,6 +72,29 @@ def exercise(d):
         with pair(d, scenario) as c:
             plan = c.call("bypass_plan", **PLAN)
             assert c.call("bypass_apply", planId=plan["planId"])["code"] == expected
+    for scenario in ["lost_reply", "edit_during_reload", "different_lease"]:
+        with pair(d, scenario) as c:
+            plan = c.call("bypass_plan", **PLAN)
+            failure = c.call("bypass_apply", planId=plan["planId"])
+            assert failure["code"] == "state_unconfirmed", failure
+            after = c.call("bypass_plan", **PLAN)
+            assert after["status"] == ("already_direct" if scenario == "different_lease" else "planned"), after
+    with pair(d, "replay") as c:
+        executable = d.parents[2] / "replay"
+        shutil.copy("/bin/sh", executable)
+        args = dict(PLAN, executable=str(executable))
+        plan = c.call("bypass_plan", **args)
+        assert c.call("bypass_apply", planId=plan["planId"])["status"] == "applied_unverified"
+        executable.rename(d.parents[2] / "replaced")
+        shutil.copy("/bin/sh", executable)
+        assert c.call("bypass_apply", planId=plan["planId"])["code"] == "file_changed"
+        assert c.call("bypass_plan", **args)["status"] == "planned"
+    with pair(d, "no_snapshot") as c:
+        domains = ["example.test", "other.test"]
+        plan = c.call("bypass_plan", executable="/bin/sh", domainSuffixes=domains)
+        key = c.call("bypass_apply", planId=plan["planId"])["leaseId"]
+        rows = c.call("route_verify", leaseId=key)["results"]
+        assert rows == [dict(domain=d, status="unknown", reason="observation_unavailable") for d in domains], rows
     with pair(d, "identity") as c:
         for path in ["/private/tmp", "/bin/sh*", "sh"]:
             assert c.call("bypass_plan", executable=path, domainSuffixes=["example.test"])["status"] == "error"
@@ -91,7 +114,7 @@ def exercise(d):
             p.terminate()
             p.wait()
         assert c.call("bypass_apply", planId=plan["planId"])["code"] == "stale_pid"
-    for scenario in ["disabled_rule", "ambiguous", "rollback_failed", "reset"]:
+    for scenario in ["disabled_rule", "ambiguous", "rollback_failed", "reset", "clear_grant"]:
         with pair(d, scenario) as c:
             plan = c.call("bypass_plan", **PLAN)
             assert plan["status"] == "planned" and plan["ttlSeconds"] == 900, plan
@@ -134,6 +157,7 @@ def exercise(d):
         with contextlib.closing(Client(d / "nativevpn-mcp")) as other:
             existing = other.call("bypass_plan", **PLAN)
             assert existing["status"] == "already_direct" and "leaseId" not in existing
+            assert existing["expectedRoutes"] == ["direct"], existing
 
 
 def loopback(d):
