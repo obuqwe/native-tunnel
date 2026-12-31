@@ -1,6 +1,7 @@
 import AppKit
 import CryptoKit
 import Foundation
+import VPNCore
 
 enum AppUpdateInstallState: Equatable, Sendable {
     case idle
@@ -312,6 +313,15 @@ final class AppUpdater: @unchecked Sendable {
               let bundleID = plist["CFBundleIdentifier"] as? String,
               bundleID == expectedBundleID else {
             throw AppUpdaterError.invalidBundle("Bundle identifier mismatch")
+        }
+
+        let architecture = PackageArchitecture.host
+        let paths = ["MacOS/NativeVPNApp", "MacOS/nativevpn-mcp", "Resources/nativevpnd", "Resources/sing-box"]
+        for path in paths {
+            let file = appURL.appendingPathComponent("Contents/\(path)")
+            guard FileManager.default.isExecutableFile(atPath: file.path), architecture.supports(file) else {
+                throw AppUpdaterError.invalidBundle("Missing \(architecture.rawValue) executable: \(path)")
+            }
         }
     }
 

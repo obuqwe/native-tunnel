@@ -1,4 +1,5 @@
 import Foundation
+import VPNCore
 
 public struct AppUpdateInfo: Equatable, Sendable {
     public let version: String
@@ -203,40 +204,12 @@ enum UpdateChecker {
         )
     }
 
-    private static var currentArchTokens: [String] {
-        #if arch(arm64)
-        return ["arm64", "aarch64"]
-        #elseif arch(x86_64)
-        return ["x86_64", "amd64", "intel"]
-        #else
-        return []
-        #endif
-    }
-
     private static func selectAsset(
         from assets: [GitHubRelease.Asset],
         suffix: String
     ) -> GitHubRelease.Asset? {
-        let packages = assets.filter { asset in
-            asset.name.lowercased().hasSuffix(suffix)
-        }
-        guard !packages.isEmpty else { return nil }
-
-        let tokens = currentArchTokens
-        if let exact = packages.first(where: { asset in
-            let lower = asset.name.lowercased()
-            return tokens.contains(where: { lower.contains($0) })
-        }) {
-            return exact
-        }
-
-        if let universal = packages.first(where: {
-            $0.name.lowercased().contains("universal")
-        }) {
-            return universal
-        }
-
-        return packages[0]
+        let index = PackageArchitecture.host.selectedIndex(in: assets.map(\.name), suffix: suffix)
+        return index.map { assets[$0] }
     }
 
     private static func numericVersionParts(_ version: String) -> [Int] {

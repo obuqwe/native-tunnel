@@ -286,9 +286,6 @@ sign_code "$APP_DIR/Contents/Resources/install-daemon.sh"
 sign_code "$APP_DIR/Contents/Resources/uninstall-daemon.sh"
 /usr/bin/codesign --force --sign - "$APP_DIR"
 
-(
-    cd "$DIST_DIR"
-    /usr/bin/codesign --verify --deep --strict "${APP_NAME}.app"
-)
+bash "$SCRIPT_DIR/verify-bundle.sh" "$APP_DIR" "$TARGET_ARCH"
 
 echo "Built $APP_DIR"
