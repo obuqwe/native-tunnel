@@ -245,6 +245,7 @@ ${UPDATE_REPO_PLIST}
 </plist>
 PLIST
 
+install -m 0644 "$ROOT_DIR/THIRD_PARTY_LICENSES.md" "$APP_DIR/Contents/Resources/THIRD_PARTY_LICENSES.md"
 install -m 0755 "$BIN_DIR/NativeVPNApp" "$APP_DIR/Contents/MacOS/NativeVPNApp"
 install -m 0755 "$BIN_DIR/nativevpn-mcp" "$APP_DIR/Contents/MacOS/nativevpn-mcp"
 install -m 0755 "$BIN_DIR/nativevpnd" "$APP_DIR/Contents/Resources/nativevpnd"

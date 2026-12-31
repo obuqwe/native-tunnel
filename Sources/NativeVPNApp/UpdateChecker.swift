@@ -68,6 +68,11 @@ enum UpdateChecker {
             ?? "1.0.0"
     }
 
+    static var projectURL: URL {
+        let repository = bundledRepository ?? "obuqwe/native-tunnel"
+        return URL(string: "https://github.com")!.appendingPathComponent(repository)
+    }
+
     static var bundledRepository: String? {
         guard let raw = Bundle.main.infoDictionary?["NativeVPNUpdateRepository"] as? String else {
             return nil

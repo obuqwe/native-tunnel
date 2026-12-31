@@ -1977,6 +1977,12 @@ enum L10n {
             zhHans: "填写公开 GitHub 仓库的 owner/repo。留空可禁用更新检查。",
             fa: "برای یک مخزن عمومی GitHub از قالب owner/repo استفاده کنید. برای غیرفعال‌کردن بررسی به‌روزرسانی، خالی بگذارید."
         ),
+        "settings.github.open": Translation(
+            en: "Open the Native repository on GitHub",
+            ru: "Открыть репозиторий Native на GitHub",
+            zhHans: "在 GitHub 上打开 Native 仓库",
+            fa: "باز کردن مخزن Native در GitHub"
+        ),
         "settings.updates.current_version": Translation(
             en: "Current version: %@",
             ru: "Текущая версия: %@",

@@ -46,6 +46,16 @@ struct SettingsView: View {
                 .padding(.vertical, UISpacing.md)
                 .frame(maxWidth: .infinity, alignment: .center)
             }
+
+            Divider()
+            SettingsFooter(
+                version: UpdateChecker.currentAppVersion,
+                repositoryURL: UpdateChecker.projectURL,
+                linkLabel: L10n.t("settings.github.open", language)
+            )
+            .frame(maxWidth: 740)
+            .padding(.horizontal, UISpacing.lg)
+            .padding(.vertical, UISpacing.xs)
         }
         .task {
             viewModel.refreshUIMemory()
