@@ -307,7 +307,11 @@ echo "Size:     $(stat -f '%z' "$OUTPUT") bytes"
 echo "Commit:   $CORE_COMMIT"
 echo "Version:  $CORE_VERSION"
 echo "Tags:     $TAGS_CSV"
-"$OUTPUT" version
+# Read the build metadata without launching a cross-compiled core under Rosetta.
+if ! go version -m "$OUTPUT" | grep -E "^[[:space:]]+build[[:space:]]+GOARCH=$TARGET_GOARCH$"; then
+  echo "error: expected GOARCH=$TARGET_GOARCH in $OUTPUT" >&2
+  exit 1
+fi
 
 if [[ "$CORE_FLAVOR" == "lx" && "$SELECTED_TAG_LIST" != *" with_lx_idle_suspend "* ]]; then
   echo "note: lx.wg.idle is parsed in this desktop build but is only active with CORE_EXTRA_TAGS=with_lx_idle_suspend." >&2
