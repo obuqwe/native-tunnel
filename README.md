@@ -120,6 +120,24 @@ Routing modes are **Rules**, **Selected apps only**, and **Global**. Evaluation 
 
 Enabled Direct app rules are also emitted into `dns.rules` before the FakeIP catch-all, so direct apps automatically bypass `FakeIP`.
 
+## Local MCP server for Codex and other agents
+
+[Native 1.1.0](https://github.com/obuqwe/native-tunnel/releases/tag/v1.1.0) includes `nativevpn-mcp`. Ask an agent to check which route an app uses for a domain, preview a 15-minute direct exception, verify a new connection and remove the exception. If the route cannot be confirmed, Native reports `unknown`.
+
+1. After upgrading, disconnect and click **Settings → Install daemon** to update `nativevpnd`. Connect in TUN mode.
+2. Enable **Settings → Native VPN MCP → Allow agents** for this session. Access starts off each time Native opens.
+3. For an installation in Applications, register the bundled executable in Codex and start a new session.
+
+```sh
+codex mcp add native-vpn -- "/Applications/Native.app/Contents/MacOS/nativevpn-mcp"
+```
+
+Native asks before applying a rule. It covers every process at the selected executable path and the specified domains, including subdomains. One exception can run at a time. The daemon expires it even if the agent exits. You can also revoke it in Settings. Applying or removing a rule interrupts existing connections. Temporary exceptions are unavailable with System Proxy or an active Kill Switch.
+
+The five tools are `route_inspect`, `bypass_plan`, `bypass_apply`, `route_verify` and `bypass_revert`. Other clients can launch the same executable over stdio. [Full tool reference in Russian](docs/MCP.ru.md).
+
+The bottom of Settings shows the installed version and a GitHub icon that opens the project repository. Updates prefer the native build for your Mac, including when a previous Intel build is running under Rosetta. Native checks the app, MCP helper, daemon and core before installing an update.
+
 ## Rule-Sets
 
 The Rule-Set library contains ready-to-use `.srs` sets built on `SagerNet/sing-geosite` and `SagerNet/sing-geoip`:
@@ -180,7 +198,7 @@ TARGET_ARCH=x86_64 OUTPUT_PATH=build/sing-box-x86_64 ./core/build-sing-box.sh
 TARGET_ARCH=x86_64 SING_BOX_BIN=build/sing-box-x86_64 ./scripts/bundle.sh
 ```
 
-`./scripts/bundle.sh` builds the release app and `nativevpnd` executables, embeds `sing-box` and the daemon scripts into `Native.app`, signs every nested binary, and runs `codesign --verify --deep --strict`.
+`./scripts/bundle.sh` builds the app, `nativevpnd` and `nativevpn-mcp`, embeds `sing-box` and the daemon scripts into `Native.app`, signs every nested binary, and runs `codesign --verify --deep --strict`.
 
 ### Running TUN mode
 

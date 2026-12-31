@@ -120,6 +120,20 @@ HWID 模式与 User-Agent 可在 Settings 中全局设置，也可按订阅单�
 
 此外，启用的 Direct 应用规则会写入 `dns.rules` 并排在 FakeIP 规则之前，因此直连应用会自动绕过 `FakeIP`。
 
+## 供 Codex 和其他代理使用的本地 MCP 服务器
+
+[Native 1.1.0](https://github.com/obuqwe/native-tunnel/releases/tag/v1.1.0) 支持按应用和域名检查流量路径、预览临时直连规则、验证新连接并撤销规则。无法确认实际路径时返回 `unknown`。
+
+升级后请先断开 VPN，在设置中点击“安装守护进程”更新 `nativevpnd`，然后以 TUN 模式连接。在 **Native VPN MCP** 下开启 **Allow agents**。每次启动时默认关闭。若 Native 位于“应用程序”目录，请运行以下命令并新建 Codex 会话。
+
+```sh
+codex mcp add native-vpn -- "/Applications/Native.app/Contents/MacOS/nativevpn-mcp"
+```
+
+应用前需在 Native 中确认。规则覆盖该可执行文件路径下的所有进程及指定域名和子域名。一次仅允许一条例外，默认 15 分钟。即使代理退出，守护进程也会按时撤销规则。也可在设置中提前撤销。应用和撤销会中断现有连接。系统代理模式或启用 Kill Switch 时无法添加临时例外。[工具说明（俄语）](docs/MCP.ru.md)
+
+设置底部显示当前版本，点击 GitHub 图标即可打开项目仓库。即使旧版应用通过 Rosetta 运行，更新程序也会为 Apple 芯片选择原生版本，并在安装前检查应用、MCP 服务器、守护进程和内核的架构。
+
 ## Rule-Set
 
 Rule-Set 库包含基于 `SagerNet/sing-geosite` 和 `SagerNet/sing-geoip` 的现成 `.srs` 集合：
@@ -180,7 +194,7 @@ TARGET_ARCH=x86_64 OUTPUT_PATH=build/sing-box-x86_64 ./core/build-sing-box.sh
 TARGET_ARCH=x86_64 SING_BOX_BIN=build/sing-box-x86_64 ./scripts/bundle.sh
 ```
 
-`./scripts/bundle.sh` 会构建 release 版应用与 `nativevpnd`，将 `sing-box` 和守护进程脚本嵌入 `Native.app`，为所有嵌套二进制签名，并执行 `codesign --verify --deep --strict`。
+`./scripts/bundle.sh` 会构建 release 版应用、`nativevpnd` 和 `nativevpn-mcp`，将 `sing-box` 和守护进程脚本嵌入 `Native.app`，为所有嵌套二进制签名，并执行 `codesign --verify --deep --strict`。
 
 ### 运行 TUN 模式
 
